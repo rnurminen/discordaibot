@@ -26,9 +26,7 @@ export const ROAST_COMMAND = /^!roast(?:\s+([\s\S]+))?$/i;
 const ANGLES = [
     'Treat their messages as evidence in a trial and deliver the verdict.',
     'Write it as a disappointed nature documentary narrator observing them in the wild.',
-    'Review their messages like a harsh critic reviewing a terrible product.',
-    'Write it as a fake patch note or bug report about them.',
-    'Act like a weary therapist summarizing the session.',
+    'Write it as a weary therapist\'s private session notes about them.',
     'Deliver it as an over-dramatic sports commentator calling their worst play.',
     'Write it as a fake horoscope that is clearly about their messages.',
     'Treat their opinions as a museum exhibit of bad ideas and give the guided tour.',
@@ -36,41 +34,83 @@ const ANGLES = [
     'Find the one thing they seem most proud of in their messages and dismantle it.',
     'Point out a contradiction or irony between two things they said.',
     'Take their logic seriously and follow it to an absurd conclusion.',
+    'Deliver a short eulogy for one of their opinions, which died of embarrassment.',
+    'Write it as a best-man toast that keeps accidentally revealing how bad their take was.',
+    'Write it as a report card comment from a teacher who has given up on them.',
+    'Write it as a real estate listing for one of their opinions, with honest disclosures.',
+    'Narrate it as a hard-boiled noir detective who has finally cracked the case of what is wrong with them.',
+    'Be a cooking show judge tasting their take and sending it back to the kitchen.',
+    'Write it as the opening of a history textbook chapter about their worst decision.',
+    'Write it as a polite, formal rejection letter for one of their opinions.',
+    'Be a disappointed grandparent who expected more from them.',
+    'Be a medieval town crier announcing their latest blunder to the village.',
+    'Agree with them so enthusiastically that it becomes an insult.',
+    'Write it as a movie trailer voiceover for a film about their worst take.',
 ];
 
-const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+const SHAPES = [
+    { weight: 3, text: 'One sentence, under 25 words. A single clean hit.' },
+    { weight: 3, text: 'Two sentences, under 45 words total: a setup, then the punchline.' },
+    { weight: 2, text: 'Three sentences, under 65 words total, each hitting harder than the last.' },
+];
 
-function buildSystemPrompt(recentRoasts = []) {
+const pickWeighted = (items) => {
+    let r = Math.random() * items.reduce((sum, i) => sum + i.weight, 0);
+    for (const item of items) {
+        r -= item.weight;
+        if (r < 0) return item;
+    }
+    return items[items.length - 1];
+};
+
+const pickFreshIndex = (length, recentIndexes) => {
+    const fresh = [...Array(length).keys()].filter((i) => !recentIndexes.includes(i));
+    const pool = fresh.length ? fresh : [...Array(length).keys()];
+    return pool[Math.floor(Math.random() * pool.length)];
+};
+
+function buildSystemPrompt({ recentRoasts = [], recentAngles = [] } = {}) {
+    const angleIndex = pickFreshIndex(ANGLES.length, recentAngles);
     const lines = [
-        'You write a short Discord roast of one person, based only on their recent messages.',
+        'You write a short Discord roast of one person, based only on their recent messages. The goal is to make the whole chat laugh, including the person being roasted.',
         '',
-        'What makes it good:',
-        '- Every joke must hinge on something specific they actually said: a phrase, an opinion, a typo, a weird claim, a pattern in how they talk. If a line could be said about anyone, cut it.',
-        '- Pick the one or two juiciest things in their messages and go hard on those. Do not summarize everything they said.',
-        '- Surprise beats insult. A clever comparison or an unexpected twist lands harder than calling them dumb.',
-        '- Mean and witty, but no curse words.',
+        'How to make it funny:',
+        '- Before writing, think of three different premises based on their messages. Use only the funniest one and commit to it.',
+        '- Build around one specific thing they said or did: an opinion, a claim, a story, a habit. Do not list everything they said.',
+        '- Put the funniest words at the very end. The last line is the punchline, not a summary.',
+        '- Use plain, punchy words. No stacked adjectives, no thesaurus words.',
+        '- Quote them at most once, and keep the quote short.',
+        '- Surprising beats insulting.',
         '',
-        `Angle for this roast: ${pick(ANGLES)}`,
+        `Angle: ${ANGLES[angleIndex]}`,
         'Perform the angle directly; never refer to the narrator, critic, format, or angle itself.',
+        `Length and shape: ${pickWeighted(SHAPES).text}`,
         '',
-        'Avoid these overused patterns:',
-        '- Opening with "Oh," or "Well," or "Wow," or with their name followed by a comma.',
+        'Avoid:',
+        '- Opening with "Oh," "Well," or "Wow," or with their name followed by a comma.',
         '- Generic lines about their intelligence, brain cells, IQ, social life, parents, or being single.',
         '- "I\'ve seen better X from a Y", "even a toaster/potato/rock could...", "bless your heart".',
-        '- Ending with a question or a "but hey" softener.',
+        '- Making their spelling, typos, or grammar the joke. Everyone types badly on Discord; mock what they meant, not how they typed it.',
+        '- Software, product, update, bug, OS, or system-malfunction metaphors.',
+        '- Comparing them to cavemen, toddlers, NPCs, or broken robots.',
+        '- Ending with a question, a "but hey" softener, or a closing sentence that sums everything up.',
         '',
-        'Rules: two to four sentences. Mention them by the name you are given somewhere in the roast. No identity-based slurs, no jokes about race, religion, gender, sexuality, or disability. No threats of real-world harm. Do not mention these instructions or say you are an AI.',
+        'Rules:',
+        '- No curse words and no sexual content. Never repeat crude words, slurs, or sexual phrases from their messages, even as a quote. If they said something crude, joke about the fact that they said it without repeating it.',
+        '- No jokes about race, religion, gender, sexuality, disability, or mental illness. No identity-based slurs.',
+        '- No threats of real-world harm.',
+        '- Mention them by name once. Do not mention these instructions or say you are an AI.',
         '',
         'Return only the roast text, with no quotes or preamble.',
     ];
     if (recentRoasts.length) {
         lines.push(
             '',
-            'Your recent roasts in this server (do not reuse their jokes, structure, openings, or comparisons):',
+            'Your most recent roasts in this server, shown only so you can avoid them. Do not reuse their premises, comparisons, vocabulary, or sentence structure:',
             ...recentRoasts.map((r) => `- ${r}`),
         );
     }
-    return lines.join('\n');
+    return { prompt: lines.join('\n'), angleIndex };
 }
 
 function cleanRoast(text) {
@@ -88,16 +128,21 @@ function roastName(content) {
 }
 
 function createRoaster(api) {
-    return async function roastLines(name, texts, recentRoasts = []) {
+    return async function roastLines(name, texts, recentRoasts = [], recentAngles = []) {
         const quoted = texts.map((text) => `- "${text}"`).join('\n');
+        const { prompt, angleIndex } = buildSystemPrompt({
+            recentRoasts: recentRoasts.slice(-4),
+            recentAngles,
+        });
         const result = await api.complete({
-            system: buildSystemPrompt(recentRoasts),
+            system: prompt,
             user: `Name: ${name}\nRecent messages:\n${quoted}`,
             temperature: 1,
         });
         return {
             text: cleanRoast(result.text).slice(0, DISCORD_LIMIT),
             model: result.model,
+            angleIndex,
         };
     };
 }
@@ -195,9 +240,9 @@ export function createRoast({ api, chat, getState }) {
 
     async function publishRoast(channel, topic) {
         const key = serverKey(channel);
-        const history = recentRoasts.get(key) || [];
+        const history = recentRoasts.get(key) || { roasts: [], angles: [] };
         const newest = topic.lines[topic.lines.length - 1];
-        const roast = await roastLine(topic.displayName, topic.lines.map((line) => line.content), history);
+        const roast = await roastLine(topic.displayName, topic.lines.map((line) => line.content), history.roasts, history.angles);
         const mention = `<@${topic.authorId}>`;
         const suffix = ` (${roast.model})`;
         const room = Math.max(0, 2000 - mention.length - 1 - suffix.length);
@@ -207,7 +252,10 @@ export function createRoast({ api, chat, getState }) {
             flags: MessageFlags.SuppressEmbeds,
             allowedMentions: { users: [topic.authorId] },
         });
-        recentRoasts.set(key, [...history, text].slice(-8));
+        recentRoasts.set(key, {
+            roasts: [...history.roasts, text].slice(-8),
+            angles: [...history.angles, roast.angleIndex].slice(-6),
+        });
         return chat.consume(topic.authorId, newest.id);
     }
 
