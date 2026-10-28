@@ -188,8 +188,39 @@ function latestHtml(html) {
     return paragraph ? paragraph[1] : html;
 }
 
-export function summarizeItem(raw) {
-    const html = String(raw.content || raw.description || '');
+function clipExcerpt(text) {
+    const line = String(text || '').split(/\n+/).map((part) => part.trim()).find(Boolean) || '';
+    return line.length > 500 ? `${line.slice(0, 499).trimEnd()}…` : line;
+}
+
+function titleCaseStatus(value) {
+    return String(value || '').trim().toLowerCase().replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
+}
+
+// status.x.ai repeats one incident per component. The status and the newest
+// note live outside the first paragraph, which is only the severity line.
+function xaiBody(html) {
+    const header = html.match(/<h3>\s*Status:\s*([^<]+)<\/h3>/i);
+    const update = html.match(/<h4>\s*Updates:\s*<\/h4>\s*<div>([\s\S]*?)<\/div>/i);
+    if (!header && !update) return null;
+    let status = titleCaseStatus(header?.[1] || '');
+    if (!status && update) {
+        const updateStatus = update[1].match(/<h3>([^<]+)<\/h3>/i);
+        status = titleCaseStatus(updateStatus?.[1] || '');
+    }
+    let excerpt = '';
+    if (update) {
+        for (const paragraph of update[1].matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)) {
+            const text = htmlToText(paragraph[1]);
+            if (!text || /^(?:mon|tue|wed|thu|fri|sat|sun),/i.test(text)) continue;
+            excerpt = text;
+            break;
+        }
+    }
+    return { status, excerpt: clipExcerpt(excerpt) };
+}
+
+function statuspageBody(html) {
     const latest = latestHtml(html);
     const strong = latest.match(/<strong>([^<]+)<\/strong>/i);
     const statusTag = latest.match(/<b>\s*Status:\s*([^<]+)<\/b>/i);
@@ -202,28 +233,193 @@ export function summarizeItem(raw) {
             .replace(/<strong>[\s\S]*?<\/strong>/gi, '')
             .replace(/<b>\s*Status:[\s\S]*?<\/b>/gi, ''),
     ).replace(/^[-–—:\s]+/, '').trim();
-    const excerptLine = excerptSource.split(/\n+/).map((line) => line.trim()).find(Boolean) || '';
-    const excerpt = excerptLine.length > 500 ? `${excerptLine.slice(0, 499).trimEnd()}…` : excerptLine;
+    return { status, excerpt: clipExcerpt(excerptSource) };
+}
+
+export const FINGERPRINT_PREFIX = 'v4|';
+const MAX_REMEMBERED_INCIDENTS = 500;
+
+function fingerprintFor(item) {
+    const hash = createHash('sha256')
+        .update(`${item.title}\n${item.status}\n${item.excerpt}`)
+        .digest('hex')
+        .slice(0, 16);
+    return `${FINGERPRINT_PREFIX}${hash}`;
+}
+
+function splitComponent(title) {
+    const match = String(title || '').match(/^\[([^\]]+)\]\s+([\s\S]+)$/);
+    if (!match) return { component: '', title: title || '' };
+    return { component: match[1].trim(), title: match[2].trim() };
+}
+
+function linkId(value) {
+    const parts = String(value || '').split('/').filter(Boolean);
+    const last = parts[parts.length - 1] || '';
+    try {
+        return decodeURIComponent(last);
+    } catch {
+        return last;
+    }
+}
+
+// Copies of one incident use different links and, after a feed change, may use
+// different guids. The trailing id is the part they share.
+function incidentKey(item) {
+    return linkId(item.link) || linkId(item.guid) || String(item.guid || '');
+}
+
+function rememberComponent(group, name, link) {
+    if (!name || group.components.includes(name)) return;
+    group.components.push(name);
+    if (link) group.links.set(name, link);
+}
+
+function rememberTitle(group, title) {
+    const text = String(title || '').trim();
+    if (text && !group.strippedTitles.includes(text)) group.strippedTitles.push(text);
+}
+
+function rememberBody(group, item) {
+    const variant = `${item.status || ''}\n${item.excerpt || ''}`;
+    if (!group.variants.includes(variant)) group.variants.push(variant);
+}
+
+export function summarizeItem(raw) {
+    const html = String(raw.content || raw.description || '');
+    const body = xaiBody(html) || statuspageBody(html);
     const guid = textValue(raw.guid) || textValue(raw.link);
     const link = normalizeLink(textValue(raw.link) || guid);
     const title = textValue(raw.title) || 'Status update';
-    const hash = createHash('sha256').update(`${title}\n${status}\n${excerpt}`).digest('hex').slice(0, 16);
-    return {
+    const item = {
         guid,
         title,
         link,
-        status,
-        excerpt,
-        fingerprint: `v2|${hash}`,
+        status: body.status,
+        excerpt: body.excerpt,
+        components: [],
     };
+    item.fingerprint = fingerprintFor(item);
+    return item;
 }
 
-// Older builds hashed the entire HTML body. OpenAI rewrites component lists
-// without changing the status text, so those saved values must not be reposted.
+// The xAI feed emits one entry per affected product. Those copies share a
+// trailing incident id even when the guid is different, and their order changes.
+// Collapse is safe to run more than once.
+export function collapseIncidents(items) {
+    const groups = [];
+    const byKey = new Map();
+    for (const item of items) {
+        const key = incidentKey(item);
+        if (!key) continue;
+        const split = splitComponent(item.title);
+        let group = byKey.get(key);
+        if (!group) {
+            group = {
+                guid: key,
+                title: item.title,
+                link: item.link,
+                components: [],
+                strippedTitles: [],
+                variants: [],
+                links: new Map(),
+            };
+            byKey.set(key, group);
+            groups.push(group);
+        }
+        if (split.component) {
+            rememberComponent(group, split.component, item.link);
+            rememberTitle(group, split.title);
+        } else if (Array.isArray(item.components) && item.components.length) {
+            for (const name of item.components) rememberComponent(group, name, group.links.get(name) || item.link);
+            rememberTitle(group, item.title);
+        }
+        rememberBody(group, item);
+    }
+
+    return groups.map((group) => {
+        group.components.sort((a, b) => a.localeCompare(b));
+        group.strippedTitles.sort((a, b) => a.localeCompare(b));
+        group.variants.sort((a, b) => a.localeCompare(b));
+        const [status = '', ...excerptParts] = (group.variants[0] || '').split('\n');
+        const item = {
+            guid: group.guid,
+            title: group.strippedTitles[0] || group.title,
+            link: group.links.get(group.components[0]) || group.link,
+            status,
+            excerpt: excerptParts.join('\n'),
+            components: group.components,
+        };
+        item.fingerprint = fingerprintFor(item);
+        return item;
+    });
+}
+
+export function isCurrentFingerprint(stored) {
+    return typeof stored === 'string' && stored.startsWith(FINGERPRINT_PREFIX);
+}
+
+function sameIncident(key, incidentId) {
+    if (!key || !incidentId) return false;
+    return key === incidentId || key.endsWith(`/${incidentId}`);
+}
+
+export function lookupIncident(incidents, incidentId) {
+    if (!incidents || typeof incidents !== 'object' || !incidentId) return undefined;
+    if (typeof incidents[incidentId] === 'string') return incidents[incidentId];
+    for (const [key, value] of Object.entries(incidents)) {
+        if (typeof value === 'string' && sameIncident(key, incidentId)) return value;
+    }
+    return undefined;
+}
+
+function pruneIncidents(incidents, currentIds, limit) {
+    const keys = Object.keys(incidents);
+    let overflow = keys.length - limit;
+    if (overflow <= 0) return;
+    for (const key of keys) {
+        if (overflow <= 0) break;
+        if (currentIds.has(key)) continue;
+        delete incidents[key];
+        overflow -= 1;
+    }
+}
+
+// One announcement per incident. A repeated poll, a reordered copy, a component
+// joining or leaving, or a fingerprint left by an older build does not post.
+export function selectUpdates(storedIncidents, items, { seeded = false, limit = MAX_REMEMBERED_INCIDENTS } = {}) {
+    const prior = storedIncidents && typeof storedIncidents === 'object' ? storedIncidents : {};
+    const collapsed = collapseIncidents(items);
+    const next = {};
+    for (const [key, value] of Object.entries(prior)) {
+        if (typeof value === 'string' && value) next[key] = value;
+    }
+
+    const toPost = [];
+    let refreshed = 0;
+    const currentIds = new Set();
+    for (const item of collapsed) {
+        if (!item.guid || currentIds.has(item.guid)) continue;
+        currentIds.add(item.guid);
+        const stored = lookupIncident(prior, item.guid);
+        if (seeded && typeof stored === 'string' && !isCurrentFingerprint(stored)) refreshed += 1;
+        if (seeded && shouldAnnounce(stored, item.fingerprint)) toPost.push(item);
+        next[item.guid] = item.fingerprint;
+        for (const key of Object.keys(next)) {
+            if (key !== item.guid && sameIncident(key, item.guid)) delete next[key];
+        }
+    }
+    pruneIncidents(next, currentIds, limit);
+    return { next, toPost, refreshed };
+}
+
+// Older builds hashed the whole HTML body, then one component title at a time.
+// OpenAI rewrites component lists without changing the status text. A saved
+// value from an older scheme is the same incident, not a new update.
 export function shouldAnnounce(stored, fingerprint) {
     if (!stored) return true;
     if (stored === fingerprint) return false;
-    if (!String(stored).startsWith('v2|')) return false;
+    if (!isCurrentFingerprint(stored)) return false;
     return true;
 }
 
@@ -231,8 +427,13 @@ export function formatMessage(source, item) {
     const status = item.status ? `${item.status} — ` : '';
     let title = item.title || 'Status update';
     if (title.length > 180) title = `${title.slice(0, 179).trimEnd()}…`;
-    const link = item.link ? `<${item.link}>` : '';
-    const text = link ? `**${source}** · ${status}${title}\n${link}` : `**${source}** · ${status}${title}`;
+    const components = Array.isArray(item.components) && item.components.length
+        ? item.components.join(', ')
+        : '';
+    const lines = [`**${source}** · ${status}${title}`];
+    if (components) lines.push(components);
+    if (item.link) lines.push(`<${item.link}>`);
+    const text = lines.join('\n');
     return text.length > 2000 ? `${text.slice(0, 1999)}…` : text;
 }
 
@@ -253,7 +454,7 @@ export async function parseFeedXml(xml) {
         const item = summarizeItem(raw);
         if (item.guid) items.push(item);
     }
-    return items;
+    return collapseIncidents(items);
 }
 
 function fail(feedState, pollIntervalMs, now, error, limits, headerWait = null) {
@@ -336,6 +537,7 @@ export function rememberLatest(feedState, item) {
         link: item.link || '',
         status: item.status || '',
         excerpt: item.excerpt || '',
+        components: Array.isArray(item.components) ? item.components : [],
     };
 }
 

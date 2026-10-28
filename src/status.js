@@ -16,7 +16,8 @@ import {
     fetchFeed,
     formatMessage,
     formatStatusReport,
-    shouldAnnounce,
+    lookupIncident,
+    selectUpdates,
 } from './feeds.js';
 import logger from './logger.js';
 import { quietMessage, who } from './messages.js';
@@ -59,16 +60,7 @@ export function createStatus({ pollIntervalMs, getState }) {
     }
 
     function changedItems(current, items) {
-        const next = {};
-        const toPost = [];
-        let refreshed = 0;
-        for (const item of items) {
-            next[item.guid] = item.fingerprint;
-            const stored = current.incidents[item.guid];
-            if (current.seeded && typeof stored === 'string' && !stored.startsWith('v2|')) refreshed += 1;
-            if (current.seeded && shouldAnnounce(stored, item.fingerprint)) toPost.push(item);
-        }
-        return { next, toPost, refreshed };
+        return selectUpdates(current.incidents, items, { seeded: current.seeded });
     }
 
     async function pollFeed(feed, state, channel) {
@@ -106,7 +98,8 @@ export function createStatus({ pollIntervalMs, getState }) {
             } catch (err) {
                 failed = true;
                 logger.error(`[${feed.name}] failed to post ${item.title}: ${err.message}`);
-                if (current.incidents[item.guid]) next[item.guid] = current.incidents[item.guid];
+                const stored = lookupIncident(current.incidents, item.guid);
+                if (stored) next[item.guid] = stored;
                 else delete next[item.guid];
             }
         }

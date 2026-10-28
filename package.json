@@ -7,7 +7,8 @@
     "node": ">=18"
   },
   "scripts": {
-    "start": "node src/index.js"
+    "start": "node src/index.js",
+    "test": "node --test src/feeds.test.js"
   },
   "dependencies": {
     "discord.js": "^14.16.3",
