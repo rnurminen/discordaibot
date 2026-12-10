@@ -17,6 +17,7 @@ import { Api } from './api.js';
 import { createBacklog } from './backlog.js';
 import { loadConfig } from './config.js';
 import logger from './logger.js';
+import { loadMembers } from './members.js';
 import { fetchTextChannel, isHumanMessage, quietMessage } from './messages.js';
 import { createPrompt } from './prompt.js';
 import { createDailyRoast } from './roast.js';
@@ -32,6 +33,7 @@ try {
     process.exit(1);
 }
 
+if (!await loadMembers()) logger.info('Members: no data/members.json, running without background on the regulars');
 const backlog = await createBacklog();
 const roast = await createDailyRoast({ api, backlog });
 const prompt = createPrompt({ api });

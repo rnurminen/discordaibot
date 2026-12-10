@@ -12,8 +12,12 @@
 import { MessageFlags } from 'discord.js';
 import logger from './logger.js';
 
+export function displayName(message) {
+    return message.member?.displayName || message.author.globalName || message.author.username;
+}
+
 export function who(message) {
-    const name = message.member?.displayName || message.author.globalName || message.author.username;
+    const name = displayName(message);
     const handle = message.author.username;
     return name && name !== handle ? `${name} (${handle})` : handle;
 }

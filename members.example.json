@@ -1,0 +1,8 @@
+{
+  "server": "One line about what this Discord server is.",
+  "members": [
+    { "ids": ["000000000000000001"], "names": ["Alice"], "about": "One or two sentences about this person." },
+    { "ids": ["000000000000000002"], "names": ["Bob", "Bobby"], "about": "Several names work; the first is shown when they are not in the chat." },
+    { "ids": [], "names": ["Carol"], "about": "Without an id, the person is matched by display name or username." }
+  ]
+}

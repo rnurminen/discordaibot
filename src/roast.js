@@ -11,6 +11,7 @@
 
 import { MessageFlags } from 'discord.js';
 import logger from './logger.js';
+import { contextBlock } from './members.js';
 import { clip } from './messages.js';
 import { readData, writeData } from './state.js';
 
@@ -82,7 +83,7 @@ const pickFreshIndex = (length, recentIndexes) => {
     return pool[Math.floor(Math.random() * pool.length)];
 };
 
-function buildDailyRoastPrompt({ candidates, recentRoasts = [], recentAngles = [], selfName = '' }) {
+function buildDailyRoastPrompt({ candidates, recentRoasts = [], recentAngles = [], selfName = '', background = '' }) {
     const angleIndexes = [];
     while (angleIndexes.length < ANGLE_CHOICES) {
         angleIndexes.push(pickFreshIndex(ANGLES.length, [...recentAngles, ...angleIndexes]));
@@ -90,6 +91,7 @@ function buildDailyRoastPrompt({ candidates, recentRoasts = [], recentAngles = [
     const lines = [
         'You are the resident roast comic of a small Discord server of friends. Once a day you read the last two days of chat and roast one person. The goal is to make the whole chat laugh, including the person being roasted.',
         '',
+        ...(background ? [background, ''] : []),
         'First, read the whole transcript and understand it: who is talking to whom, running jokes, arguments, what people bragged about, complained about, got wrong, or got called out for. The best roasts come from context, not single messages: a claim someone made and later contradicted, a take everyone pushed back on, a story they told that says more than they realize, how they reacted when teased.',
         '',
         'Choose the target from the allowed list below. Pick whoever gives you the best material; the list is in order of preference, so when material is roughly equal, pick the one listed first.',
@@ -212,6 +214,15 @@ function formatTranscript(messages) {
     return lines.slice(first).join('\n');
 }
 
+// Everyone who speaks in the transcript, under the name they used last.
+function peopleIn(messages) {
+    const people = new Map();
+    for (const entry of messages) {
+        if (!entry.self) people.set(entry.authorId, { id: entry.authorId, name: entry.authorName });
+    }
+    return [...people.values()];
+}
+
 function parseReply(text) {
     const raw = String(text || '');
     const start = raw.indexOf('{');
@@ -232,6 +243,7 @@ async function draftRoasts({ api, messages, state, candidates }) {
         recentRoasts: state.roasts,
         recentAngles: state.angles,
         selfName: messages.find((entry) => entry.self)?.authorName,
+        background: await contextBlock(peopleIn(messages)),
     });
     const result = await api.complete({
         system: prompt,

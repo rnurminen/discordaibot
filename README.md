@@ -24,6 +24,10 @@ The bot only reads and answers in the channel named by `DISCORD_CHAT_CHANNEL_ID`
 
 To keep one person from running up the bill, each user gets one request every 20 seconds, 15 per rolling hour, and 40 per UTC day. All users together get 150 per UTC day. A prompt may be at most 1000 characters, and an answer at most 800 tokens. Answers run at low effort, so the model's thinking, which counts toward those tokens, stays short. When a limit is hit the bot says once when to try again, then ignores that user until the limit clears. The limits are constants at the top of `src/prompt.js` and are kept in memory, so a restart clears them.
 
+## Regulars
+
+`data/members.json` gives the model background on the server and its regulars, for both answers and roasts. Copy `members.example.json` to start one. People are matched by Discord user id, or by display name or username for an entry whose id is not in view. The file is optional and is read again whenever it changes, so edits need no restart.
+
 ## Daily roast
 
 The bot keeps today's and yesterday's chat messages (UTC) in `data/backlog.json`. Edits and deletes are applied to it. The bot's own posts are kept too, for context, but the bot is never a roast target. On startup it fetches what was posted while it was down, never further back than 00:00 UTC yesterday.

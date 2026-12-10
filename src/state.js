@@ -13,7 +13,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const dataDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'data');
+export const dataDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'data');
 
 export async function readData(name, fallback) {
     try {

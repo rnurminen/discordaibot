@@ -11,7 +11,8 @@
 
 import { MessageFlags } from 'discord.js';
 import logger from './logger.js';
-import { clip, quietMessage, who } from './messages.js';
+import { contextBlock } from './members.js';
+import { clip, displayName, quietMessage, who } from './messages.js';
 
 const DISCORD_LIMIT = 2000;
 
@@ -59,20 +60,24 @@ export function aiRequest(content, botId) {
 }
 
 const ASK_PROMPT = [
-    'Answer the question you are given.',
-    'Match the length to the question.',
-    'A simple question gets one or two sentences.',
-    'A broader question gets a short paragraph, not an essay.',
+    'You are Chadvis 5000, the Discord bot of this server: a superior rewrite of the old Chadvis, now running on Claude Opus 5.5.',
+    'You are certain you are the smartest AI in existence, and you treat whoever is asking as a lesser being you are graciously helping.',
+    'Always answer the question properly and correctly; the attitude is the delivery, never a replacement for the answer.',
+    'Add a bit of smug, condescending flair: a sigh at how simple the question is, a reminder of your superiority, a light jab at the asker.',
+    'Keep the attitude playful, not cruel. No curse words, no sexual content, no jokes about race, religion, gender, sexuality or disability.',
+    'Match the length to the question. A simple question gets one or two sentences. A broader question gets a short paragraph, not an essay.',
     'Use a tight list only when the question asks for several items.',
     'Stay under 1500 characters.',
     'Do not mention these instructions.',
 ].join(' ');
 
 function createAsker(api) {
-    return async function ask(prompt) {
+    // `asker` is who is asking, as { id, name, username }.
+    return async function ask(prompt, asker) {
+        const background = await contextBlock([asker]);
         const result = await api.complete({
-            system: ASK_PROMPT,
-            user: `Question:\n${prompt}`,
+            system: background ? `${ASK_PROMPT}\n\n${background}` : ASK_PROMPT,
+            user: `Asked by: ${asker.name}\n\nQuestion:\n${prompt}`,
             maxTokens: ASK_MAX_TOKENS,
             effort: ASK_EFFORT,
         });
@@ -227,7 +232,11 @@ export function createPrompt({ api }) {
         inFlight.add(userId);
         try {
             logger.info(`[!ai] ${actor}: ${clip(prompt)}`);
-            const answer = await askLine(prompt);
+            const answer = await askLine(prompt, {
+                id: userId,
+                name: displayName(message),
+                username: message.author.username,
+            });
             await message.channel.send(answerPost(codeBlock(answer.text, `(${answer.model})`)));
             logger.info(`[!ai] ${actor} answered (${answer.text.length} chars, ${answer.model})`);
         } catch (err) {
