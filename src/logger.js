@@ -1,6 +1,6 @@
 //
 //
-// Discord AI status bot
+// Discord AI bot
 //
 // Copyright 2026 Riku Nurminen <riku@nurminen.dev>
 //

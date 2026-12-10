@@ -1,6 +1,6 @@
 //
 //
-// Discord AI status bot
+// Discord AI bot
 //
 // Copyright 2026 Riku Nurminen <riku@nurminen.dev>
 //
@@ -10,7 +10,6 @@
 
 
 import { MessageFlags } from 'discord.js';
-import { Api } from './api.js';
 import logger from './logger.js';
 import { clip, quietMessage, who } from './messages.js';
 
@@ -86,7 +85,7 @@ function codeBlock(text, suffix = '') {
 }
 
 export function createPrompt({ api }) {
-    const askLine = api.configured ? createAsker(api) : null;
+    const askLine = createAsker(api);
     const inFlight = new Set();
 
     async function handleAi(message) {
@@ -106,11 +105,6 @@ export function createPrompt({ api }) {
             await message.reply(quietMessage(usage));
             return;
         }
-        if (!askLine) {
-            logger.info(`[!ai] ${actor} refused: ${api.missingKeyMessage('answers')}`);
-            await message.reply(quietMessage(api.missingKeyMessage('answers')));
-            return;
-        }
 
         inFlight.add(userId);
         try {
@@ -120,10 +114,6 @@ export function createPrompt({ api }) {
             logger.info(`[!ai] ${actor} answered (${answer.text.length} chars, ${answer.model})`);
         } catch (err) {
             logger.error(`[!ai] ${actor} failed: ${err.message}`);
-            if (Api.isUsageLimit(err)) {
-                await message.channel.send(quietMessage(err.message));
-                return;
-            }
             await message.reply(quietMessage((err.message || 'Could not answer.').slice(0, 2000)));
         } finally {
             inFlight.delete(userId);

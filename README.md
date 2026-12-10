@@ -1,46 +1,39 @@
-# Status RSS Discord bot
+# Discord roast and AI bot
 
-Posts new and updated incidents from the Claude, Cursor, and OpenAI status feeds to one Discord channel.
+Answers questions and roasts people in one Discord channel, using the Claude API.
 
 ## Setup
 
 1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and add a bot. Copy the bot token.
-2. Invite the bot to your server with the `bot` scope and the Send Messages permission. Under **Bot → Privileged Gateway Intents**, turn on **Message Content Intent**. The bot needs that to see `!aistatus`, `!ai`, and `!roast`. For the chat channel, also allow View Channel and Read Message History.
-3. Turn on Developer Mode in Discord, then copy the status channel id. Copy a second channel id if you want roasts.
+2. Invite the bot to your server with the `bot` scope and the Send Messages permission. Under **Bot → Privileged Gateway Intents**, turn on **Message Content Intent**. The bot needs that to read the chat. In the chat channel, also allow View Channel and Read Message History.
+3. Turn on Developer Mode in Discord, then copy the chat channel id.
 4. Install and configure:
 
 ```bash
 cp .env.example .env
-# set DISCORD_TOKEN, DISCORD_STATUS_CHANNEL_ID, and GEMINI_API_KEY or OPENROUTER_API_KEY
-# for roasts, also set DISCORD_CHAT_CHANNEL_ID
+# set DISCORD_TOKEN, DISCORD_CHAT_CHANNEL_ID, and CLAUDE_API_KEY
 npm install
 npm start
 ```
 
-The first successful fetch of each feed is recorded in `data/state.json`. Later polls post incidents that are new or whose update text changed. A restart keeps that record, so already-seen incidents stay quiet.
+The bot only reads and answers in the channel named by `DISCORD_CHAT_CHANNEL_ID`.
 
-In the status channel, `!aistatus` replies with the latest incident from Claude, Cursor, and OpenAI. `!ai <prompt>` asks that question there too, and so does a message that @mentions the bot.
+## Asking the AI
 
-`POLL_INTERVAL_MS` defaults to 60000. Each feed waits longer when its `Cache-Control: max-age` is longer than that. On HTTP 429 or 503, that feed waits for `Retry-After` when the server sends it, or for `RateLimit-Reset` / `X-RateLimit-Reset` when the remaining quota is zero. With none of those headers, the feed backs off exponentially up to 15 minutes. The other feeds keep their own schedule.
+`!ai <prompt>` asks that question. Mentioning the bot does the same thing: `@Botname <prompt>`. The text after the mention is the question. The bot tells it to keep the answer short: a sentence or two for a simple question, a short paragraph for a broader one. The reply names the model that answered.
 
-## Chat roasts
+## Daily roast
 
-`DISCORD_CHAT_CHANNEL_ID` is a second text channel. Status posts and `!aistatus` stay on `DISCORD_STATUS_CHANNEL_ID`. Leave the chat channel unset to keep the bot status-only.
+The bot keeps today's and yesterday's chat messages (UTC) in `data/backlog.json`. On startup it fetches what was posted while it was down, never further back than 00:00 UTC yesterday.
 
-In the chat channel, `!roast <username>` roasts that person from their last 3 to 10 lines. The name matches their Discord username, display name, or server nickname, ignoring case. An `@mention` counts as the name. A bot name or bot mention is refused. With no username, the bot replies with the usage.
+Once a day, at 15:00 UTC plus a random 0 to 20 minutes, it sends that two-day transcript to the model, which picks one person and roasts them in the chat channel. If the bot starts after 15:00 UTC and has not roasted that day, it does so shortly after startup. It never roasts twice on the same UTC date.
 
-After a roast, that person is locked until they post another 3 to 10 lines. The next roast uses those new lines, not the ones already used.
+Only people with at least 5 messages and 150 characters in the backlog can be picked. People not roasted recently come first. The day is skipped when the backlog has fewer than 20 messages, when nobody qualifies, or when the model finds nothing worth roasting. `data/roast-state.json` records the date of the last roast or skip, and the recent targets, angles, and roast texts.
 
-Each day the bot posts one random roast, on a chat message rather than at a clock time. A message counts when that person has enough lines, is not locked out, and has not been roasted with `!roast` that day. The bot picks one of the first four of those messages at random and roasts that person on it. The day's count is kept in `data/state.json`, so a restart does not start it over. A restart before the roast has happened picks a new message.
+`npm run roast:dry` runs the same selection and prompt against the saved backlog and prints the target, the angle, and the roast. It posts nothing and does not change the state file. Pass a guild id to pick a guild: `npm run roast:dry -- <guildId>`.
 
-`!ai <prompt>` asks that question in the chat channel or the status channel. Mentioning the bot does the same thing: `@Botname <prompt>`. The text after the mention is the question. The bot tells it to keep the answer short: a sentence or two for a simple question, a short paragraph for a broader one. The reply names the model that answered.
+## Claude API
 
-Roasts and answers try the Gemini API first, then OpenRouter. Create a Gemini key in [Google AI Studio](https://aistudio.google.com/apikey) and set `GEMINI_API_KEY`. `GEMINI_MODEL` defaults to `gemini-3.5-flash`. Create an OpenRouter key at [OpenRouter](https://openrouter.ai/keys) and set `OPENROUTER_API_KEY` for the fallback. Each OpenRouter request sends `openrouter/free`, which routes only to free models. Content-safety and other classifier models are skipped, and the router is asked again, up to three times. Set `OPENROUTER_MODEL` to a model id ending in `:free` to pin one free chat model. Any other value is ignored and the request still uses `openrouter/free`. A pinned classifier is refused.
+Roasts and answers use the Claude API. Create a key in the [Claude Console](https://platform.claude.com/settings/keys) and set `CLAUDE_API_KEY`. The bot exits at startup if it is missing. `CLAUDE_MODEL` is optional and defaults to `claude-opus-5-5`.
 
-A normal Gemini answer is posted with the Gemini model name. If Gemini returns an error, the bot does not announce that on its own: it asks OpenRouter and posts that answer with `(Gemini API error: <error>, used model: <openrouter model>)`. A chat message naming both failures is sent only when Gemini and OpenRouter both return an error: `Gemini API error: <error>, OpenRouter (model) error: <error>`. If neither key is set, the bot still starts, and `!ai` and `!roast` say they are not configured.
-
-## Feeds
-
-- https://status.claude.com/history.rss
-- https://status.cursor.com/history.rss
-- https://status.openai.com/feed.rss
+An answer or roast is posted with the name of the model that wrote it. If the API returns an error, the bot logs it and replies to the command with `Claude API error: <error>`. A failed daily roast is only logged. It is tried again ten minutes later, and after three failures the day is skipped.

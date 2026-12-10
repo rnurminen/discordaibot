@@ -1,6 +1,6 @@
 //
 //
-// Discord AI status bot
+// Discord AI bot
 //
 // Copyright 2026 Riku Nurminen <riku@nurminen.dev>
 //
@@ -28,16 +28,8 @@ export function quietMessage(content) {
     return { content, flags: MessageFlags.SuppressEmbeds };
 }
 
-export function botIdentity(message) {
-    const user = message.author;
-    if (!user?.id) return null;
-    return {
-        id: user.id,
-        username: user.username || '',
-        globalName: user.globalName || '',
-        nickname: message.member?.nickname || '',
-        displayName: message.member?.displayName || user.globalName || user.username || '',
-    };
+export function isHumanMessage(message) {
+    return Boolean(message.author) && !message.author.bot && !message.webhookId && !message.system;
 }
 
 export async function fetchTextChannel(readyClient, id, label) {

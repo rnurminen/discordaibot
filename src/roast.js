@@ -1,6 +1,6 @@
 //
 //
-// Discord AI status bot
+// Discord AI bot
 //
 // Copyright 2026 Riku Nurminen <riku@nurminen.dev>
 //
@@ -10,18 +10,27 @@
 
 
 import { MessageFlags } from 'discord.js';
-import { Api } from './api.js';
 import logger from './logger.js';
-import { botIdentity, clip, quietMessage, who } from './messages.js';
-import { saveState } from './state.js';
+import { clip } from './messages.js';
+import { readData, writeData } from './state.js';
 
+const STATE_FILE = 'roast-state.json';
 const DISCORD_LIMIT = 2000;
-const RANDOM_ROASTS_PER_DAY = 1;
-const RANDOM_ROAST_SPAN = 4;
-
-export const MIN_ROAST_LINES = 3;
-export const MAX_ROAST_LINES = 10;
-export const ROAST_COMMAND = /^!roast(?:\s+([\s\S]+))?$/i;
+const ROAST_HOUR_UTC = 15;
+const ROAST_JITTER_MS = 20 * 60 * 1000;
+const LATE_START_MS = 30 * 1000;
+const RETRY_MS = 10 * 60 * 1000;
+const MAX_FAILURES = 3;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MIN_GUILD_MESSAGES = 20;
+const MIN_USER_MESSAGES = 5;
+const MIN_USER_CHARS = 150;
+const MAX_LINE_CHARS = 500;
+const MAX_TRANSCRIPT_CHARS = 150_000;
+const RECENT_USERS = 7;
+const RECENT_ANGLES = 6;
+const RECENT_ROASTS = 4;
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 const ANGLES = [
     'Treat their messages as evidence in a trial and deliver the verdict.',
@@ -69,14 +78,19 @@ const pickFreshIndex = (length, recentIndexes) => {
     return pool[Math.floor(Math.random() * pool.length)];
 };
 
-function buildSystemPrompt({ recentRoasts = [], recentAngles = [] } = {}) {
+function buildDailyRoastPrompt({ candidates, recentRoasts = [], recentAngles = [] }) {
     const angleIndex = pickFreshIndex(ANGLES.length, recentAngles);
     const lines = [
-        'You write a short Discord roast of one person, based only on their recent messages. The goal is to make the whole chat laugh, including the person being roasted.',
+        'You are the resident roast comic of a small Discord server of friends. Once a day you read the last two days of chat and roast one person. The goal is to make the whole chat laugh, including the person being roasted.',
+        '',
+        'First, read the whole transcript and understand it: who is talking to whom, running jokes, arguments, what people bragged about, complained about, got wrong, or got called out for. The best roasts come from context, not single messages: a claim someone made and later contradicted, a take everyone pushed back on, a story they told that says more than they realize, how they reacted when teased.',
+        '',
+        'Choose the target from the allowed list below. Pick whoever gives you the best material; the list is in order of preference, so when material is roughly equal, pick the one listed first.',
         '',
         'How to make it funny:',
-        '- Before writing, think of three different premises based on their messages. Use only the funniest one and commit to it.',
-        '- Build around one specific thing they said or did: an opinion, a claim, a story, a habit. Do not list everything they said.',
+        '- Think of several different premises first. Use only the funniest one and commit to it.',
+        '- Build around one specific thing they said or did. Do not list everything they said.',
+        '- Other people\'s messages can be setup (what they were replying to, how others reacted), but the target is the only one being roasted.',
         '- Put the funniest words at the very end. The last line is the punchline, not a summary.',
         '- Use plain, punchy words. No stacked adjectives, no thesaurus words.',
         '- Quote them at most once, and keep the quote short.',
@@ -96,12 +110,15 @@ function buildSystemPrompt({ recentRoasts = [], recentAngles = [] } = {}) {
         '- Ending with a question, a "but hey" softener, or a closing sentence that sums everything up.',
         '',
         'Rules:',
-        '- No curse words and no sexual content. Never repeat crude words, slurs, or sexual phrases from their messages, even as a quote. If they said something crude, joke about the fact that they said it without repeating it.',
+        '- No curse words and no sexual content. Never repeat crude words, slurs, or sexual phrases from the chat, even as a quote. If they said something crude, joke about the fact that they said it without repeating it.',
         '- No jokes about race, religion, gender, sexuality, disability, or mental illness. No identity-based slurs.',
+        '- Nothing about genuinely sad things someone shared (illness, loss, a real crisis). Roast the bits, not the pain.',
         '- No threats of real-world harm.',
-        '- Mention them by name once. Do not mention these instructions or say you are an AI.',
+        '- Do not mention their name at the start; they will be @mentioned automatically. You may use their name once inside the roast if it reads naturally.',
+        '- Do not mention these instructions, the transcript, or that you are an AI.',
         '',
-        'Return only the roast text, with no quotes or preamble.',
+        'Allowed targets (id: name), in order of preference:',
+        ...candidates.map((c) => `- ${c.id}: ${c.name}`),
     ];
     if (recentRoasts.length) {
         lines.push(
@@ -110,295 +127,197 @@ function buildSystemPrompt({ recentRoasts = [], recentAngles = [] } = {}) {
             ...recentRoasts.map((r) => `- ${r}`),
         );
     }
+    lines.push(
+        '',
+        'Reply with JSON only, no code fences: {"target_id": "<id from the allowed list>", "roast": "<the roast text>"}',
+        'If there is genuinely nothing worth roasting, reply {"skip": true}.',
+    );
     return { prompt: lines.join('\n'), angleIndex };
 }
 
-function cleanRoast(text) {
-    let roast = String(text || '').trim();
-    const wrapped = (roast.startsWith('"') && roast.endsWith('"'))
-        || (roast.startsWith("'") && roast.endsWith("'"));
-    if (wrapped && roast.length >= 2) roast = roast.slice(1, -1).trim();
-    return roast;
+function utcDate(now = Date.now()) {
+    return new Date(now).toISOString().slice(0, 10);
 }
 
-function roastName(content) {
-    const match = String(content || '').trim().match(ROAST_COMMAND);
-    if (!match) return null;
-    return (match[1] || '').trim();
+export function loadRoastState() {
+    return readData(STATE_FILE, {});
 }
 
-function createRoaster(api) {
-    return async function roastLines(name, texts, recentRoasts = [], recentAngles = []) {
-        const quoted = texts.map((text) => `- "${text}"`).join('\n');
-        const { prompt, angleIndex } = buildSystemPrompt({
-            recentRoasts: recentRoasts.slice(-4),
-            recentAngles,
-        });
-        const result = await api.complete({
-            system: prompt,
-            user: `Name: ${name}\nRecent messages:\n${quoted}`,
-            temperature: 1,
-        });
-        return {
-            text: cleanRoast(result.text).slice(0, DISCORD_LIMIT),
-            model: result.model,
-            angleIndex,
-        };
-    };
-}
-
-function dayKey(date = new Date()) {
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${date.getFullYear()}-${month}-${day}`;
-}
-
-export function createRoast({ api, chat, getState }) {
-    const roastLine = api.configured ? createRoaster(api) : null;
-    const recentRoasts = new Map();
-    const inFlight = new Set();
-    let chatChannel = null;
-    let roastDay = '';
-    let timedRoasts = 0;
-    const manualRoasts = new Set();
-    const timedRoastIds = new Set();
-    let qualifyingMessages = 0;
-    let roastAt = 1;
-    let randomRoastRetryAt = 0;
-    let randomRoastLimitSent = false;
-
-    function armRandomRoast() {
-        qualifyingMessages = 0;
-        roastAt = 1 + Math.floor(Math.random() * RANDOM_ROAST_SPAN);
-        randomRoastRetryAt = 0;
-        randomRoastLimitSent = false;
-    }
-
-    function logRandomRoastPlan(day) {
-        if (!roastLine || !chatChannel) return;
-        if (timedRoasts >= RANDOM_ROASTS_PER_DAY) {
-            logger.info(`Random roast for ${day}: already ${timedRoasts}/${RANDOM_ROASTS_PER_DAY}`);
-            return;
-        }
-        logger.info(`Random roast for ${day}: on qualifying message ${roastAt} of ${RANDOM_ROAST_SPAN}`);
-    }
-
-    function rollRoastDay() {
-        const key = dayKey();
-        if (key === roastDay) return key;
-        const followOn = roastDay !== '' && Boolean(chatChannel);
-        roastDay = key;
-        timedRoasts = 0;
-        manualRoasts.clear();
-        timedRoastIds.clear();
-        armRandomRoast();
-        if (followOn) logRandomRoastPlan(key);
-        return key;
-    }
-
-    function restoreRoastDay(state) {
-        const saved = state?.roasts;
-        const key = dayKey();
-        roastDay = key;
-        timedRoasts = 0;
-        manualRoasts.clear();
-        timedRoastIds.clear();
-        if (saved?.day === key) {
-            const count = Number(saved.timed);
-            if (Number.isFinite(count) && count > 0) timedRoasts = Math.min(RANDOM_ROASTS_PER_DAY, Math.floor(count));
-            for (const id of saved.manual || []) manualRoasts.add(String(id));
-            for (const id of saved.timedIds || []) timedRoastIds.add(String(id));
-        }
-        armRandomRoast();
-    }
-
-    async function saveRoastDay() {
-        const state = getState();
-        if (!state) return;
-        state.roasts = {
-            day: roastDay,
-            timed: timedRoasts,
-            manual: [...manualRoasts],
-            timedIds: [...timedRoastIds],
-        };
-        try {
-            await saveState(state);
-        } catch (err) {
-            logger.error(`Could not save roast day: ${err.message}`);
-        }
-    }
-
-    async function rememberManualRoast(authorId) {
-        rollRoastDay();
-        manualRoasts.add(authorId);
-        await saveRoastDay();
-    }
-
-    function serverKey(channel) {
-        return channel.guildId || channel.id;
-    }
-
-    async function publishRoast(channel, topic) {
-        const key = serverKey(channel);
-        const history = recentRoasts.get(key) || { roasts: [], angles: [] };
-        const newest = topic.lines[topic.lines.length - 1];
-        const roast = await roastLine(topic.displayName, topic.lines.map((line) => line.content), history.roasts, history.angles);
-        const mention = `<@${topic.authorId}>`;
-        const suffix = ` (${roast.model})`;
-        const room = Math.max(0, 2000 - mention.length - 1 - suffix.length);
-        const text = roast.text.slice(0, room);
-        await channel.send({
-            content: `${mention} ${text}${suffix}`,
-            flags: MessageFlags.SuppressEmbeds,
-            allowedMentions: { users: [topic.authorId] },
-        });
-        recentRoasts.set(key, {
-            roasts: [...history.roasts, text].slice(-8),
-            angles: [...history.angles, roast.angleIndex].slice(-6),
-        });
-        return chat.consume(topic.authorId, newest.id);
-    }
-
-    async function targetsBot(message, query) {
-        if (chat.isKnownBot(query)) return true;
-        const mention = query.match(/<@!?(\d+)>/);
-        if (!mention) return false;
-        const mentioned = message.mentions.users.get(mention[1]);
-        if (mentioned) return mentioned.bot;
-        try {
-            const user = await message.client.users.fetch(mention[1]);
-            if (!user.bot) return false;
-            chat.rememberBot(botIdentity({ author: user, member: null }));
-            return true;
-        } catch (err) {
-            logger.error(`Could not look up ${mention[1]}: ${err.message}`);
-            return false;
-        }
-    }
-
-    async function maybeRandomRoast(authorId) {
-        if (!roastLine || !chatChannel) return;
-        rollRoastDay();
-        if (timedRoasts >= RANDOM_ROASTS_PER_DAY) return;
-        if (manualRoasts.has(authorId) || timedRoastIds.has(authorId)) return;
-        const topic = chat.authorTopic(authorId);
-        if (topic.status !== 'ok') return;
-        if (Date.now() < randomRoastRetryAt) return;
-
-        qualifyingMessages += 1;
-        if (qualifyingMessages !== roastAt) {
-            logger.info(`[!roast] random roast waiting (${qualifyingMessages}/${roastAt}), passed ${topic.displayName}`);
-            return;
-        }
-
-        try {
-            const needed = await publishRoast(chatChannel, topic);
-            timedRoasts += 1;
-            timedRoastIds.add(topic.authorId);
-            await saveRoastDay();
-            logger.info(`[!roast] random roast ${timedRoasts}/${RANDOM_ROASTS_PER_DAY} of ${topic.displayName} from ${topic.lines.length} lines; next roast after ${needed} new lines`);
-        } catch (err) {
-            logger.error(`[!roast] random roast failed: ${err.message}`);
-            roastAt = qualifyingMessages + 1;
-            if (Api.isUsageLimit(err)) {
-                randomRoastRetryAt = Date.now() + 15 * 60 * 1000;
-                if (!randomRoastLimitSent && chatChannel) {
-                    randomRoastLimitSent = true;
-                    await chatChannel.send(quietMessage(err.message));
-                }
-                return;
-            }
-            randomRoastRetryAt = Date.now() + 60_000;
-        }
-    }
-
-    async function handleRoast(message) {
-        const name = roastName(message.content);
-        const userId = message.author.id;
-        const actor = who(message);
-        if (inFlight.has(userId)) {
-            logger.info(`[!roast] ${actor} refused: roast already running`);
-            await message.reply(quietMessage('Still roasting. Wait for that one to finish.'));
-            return;
-        }
-        if (!name) {
-            logger.info(`[!roast] ${actor} refused: missing username`);
-            await message.reply(quietMessage('Usage: !roast <username>'));
-            return;
-        }
-
-        inFlight.add(userId);
-        try {
-            const namedByMention = /<@!?\d+>/.test(name);
-            const topic = chat.topic(name);
-            if (await targetsBot(message, name) && (namedByMention || topic.status === 'none')) {
-                logger.info(`[!roast] ${actor} refused: ${clip(name)} is a bot`);
-                await message.reply(quietMessage('Pick a person, not a bot.'));
-                return;
-            }
-            if (topic.status === 'none') {
-                logger.info(`[!roast] ${actor} refused: no lines from ${clip(name)}`);
-                await message.reply(quietMessage('No recent lines from that user.'));
-                return;
-            }
-            if (topic.status === 'locked') {
-                const left = Math.max(0, topic.needed - topic.spoken);
-                logger.info(`[!roast] ${actor} refused: ${topic.displayName} needs ${left} more lines`);
-                await message.reply(quietMessage(`They're talked out for now. ${left} more line${left === 1 ? '' : 's'} from them, then another roast.`));
-                return;
-            }
-            if (topic.status === 'short') {
-                logger.info(`[!roast] ${actor} refused: ${topic.displayName} has ${topic.have} lines`);
-                await message.reply(quietMessage(`Need at least ${MIN_ROAST_LINES} lines from that user.`));
-                return;
-            }
-            if (!roastLine) {
-                logger.info(`[!roast] ${actor} refused: ${api.missingKeyMessage('roasts')}`);
-                await message.reply(quietMessage(api.missingKeyMessage('roasts')));
-                return;
-            }
-            const needed = await publishRoast(message.channel, topic);
-            await rememberManualRoast(topic.authorId);
-            logger.info(`[!roast] ${actor} roasted ${topic.displayName} from ${topic.lines.length} lines; next roast after ${needed} new lines`);
-        } catch (err) {
-            logger.error(`[!roast] ${actor} failed: ${err.message}`);
-            if (Api.isUsageLimit(err)) {
-                await message.channel.send(quietMessage(err.message));
-                return;
-            }
-            await message.reply(quietMessage((err.message || 'Could not roast them.').slice(0, 2000)));
-        } finally {
-            inFlight.delete(userId);
-        }
-    }
-
+export function guildRoastState(state, guildId) {
+    const saved = state?.[guildId] || {};
     return {
-        matches(content) {
-            return ROAST_COMMAND.test(content);
-        },
-
-        restore(state) {
-            restoreRoastDay(state);
-        },
-
-        attach(channel) {
-            chatChannel = channel;
-        },
-
-        logPlan() {
-            logRandomRoastPlan(roastDay);
-        },
-
-        async handle(message) {
-            try {
-                await handleRoast(message);
-            } catch (err) {
-                logger.error(`[!roast] ${who(message)} failed: ${err.message}`);
-            }
-        },
-
-        afterLine(authorId) {
-            return maybeRandomRoast(authorId);
-        },
+        date: saved.date || '',
+        skipped: Boolean(saved.skipped),
+        users: Array.isArray(saved.users) ? saved.users : [],
+        angles: Array.isArray(saved.angles) ? saved.angles : [],
+        roasts: Array.isArray(saved.roasts) ? saved.roasts : [],
     };
+}
+
+// Users with enough material, in order of preference.
+function pickCandidates(messages, recentUsers) {
+    const users = new Map();
+    for (const entry of messages) {
+        const user = users.get(entry.authorId) || { id: entry.authorId, name: '', count: 0, chars: 0 };
+        user.name = entry.authorName;
+        user.count += 1;
+        user.chars += entry.content.length;
+        users.set(entry.authorId, user);
+    }
+    const eligible = [...users.values()]
+        .filter((user) => user.count >= MIN_USER_MESSAGES && user.chars >= MIN_USER_CHARS)
+        .sort((a, b) => b.count - a.count);
+    const fresh = eligible.filter((user) => !recentUsers.includes(user.id));
+    if (fresh.length) return fresh;
+    if (eligible.length < 2) return eligible;
+    // Everyone was roasted recently: longest ago first, and not the latest target again.
+    const latest = recentUsers[recentUsers.length - 1];
+    return eligible
+        .filter((user) => user.id !== latest)
+        .sort((a, b) => recentUsers.lastIndexOf(a.id) - recentUsers.lastIndexOf(b.id));
+}
+
+function formatTranscript(messages) {
+    const lines = messages.map((entry) => {
+        const date = new Date(entry.timestamp);
+        const hours = String(date.getUTCHours()).padStart(2, '0');
+        const minutes = String(date.getUTCMinutes()).padStart(2, '0');
+        const reply = entry.replyTo?.authorName ? ` (replying to ${entry.replyTo.authorName})` : '';
+        const channel = entry.channelName || entry.channelId;
+        return `[${DAYS[date.getUTCDay()]} ${hours}:${minutes}] #${channel} ${entry.authorName}${reply}: ${clip(entry.content, MAX_LINE_CHARS)}`;
+    });
+    let size = lines.reduce((sum, line) => sum + line.length + 1, 0);
+    let first = 0;
+    while (size > MAX_TRANSCRIPT_CHARS && first < lines.length - 1) {
+        size -= lines[first].length + 1;
+        first += 1;
+    }
+    return lines.slice(first).join('\n');
+}
+
+function parseReply(text) {
+    const raw = String(text || '');
+    const start = raw.indexOf('{');
+    const end = raw.lastIndexOf('}');
+    if (start < 0 || end <= start) return null;
+    try {
+        const parsed = JSON.parse(raw.slice(start, end + 1));
+        return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+// Picks a target and writes the roast. Returns { skip: reason } when there is nothing to post.
+export async function generateRoast({ api, messages, state }) {
+    if (messages.length < MIN_GUILD_MESSAGES) {
+        return { skip: `only ${messages.length} messages in the backlog` };
+    }
+    const candidates = pickCandidates(messages, state.users);
+    if (!candidates.length) return { skip: 'nobody has enough messages' };
+
+    const { prompt, angleIndex } = buildDailyRoastPrompt({
+        candidates,
+        recentRoasts: state.roasts,
+        recentAngles: state.angles,
+    });
+    const result = await api.complete({
+        system: prompt,
+        user: `Chat transcript for the last two days (UTC):\n\n${formatTranscript(messages)}`,
+        temperature: 1,
+    });
+    const reply = parseReply(result.text);
+    if (!reply) return { skip: `unreadable reply: ${clip(result.text)}`, candidates };
+    if (reply.skip === true) return { skip: 'the model found nothing worth roasting', candidates };
+    const target = candidates.find((user) => user.id === String(reply.target_id));
+    if (!target) return { skip: `target ${clip(reply.target_id)} is not a candidate`, candidates };
+    const roast = typeof reply.roast === 'string' ? reply.roast.trim() : '';
+    if (!roast) return { skip: 'the reply had no roast text', candidates };
+    return {
+        target,
+        roast,
+        model: result.model,
+        angleIndex,
+        angle: ANGLES[angleIndex],
+        candidates,
+    };
+}
+
+export async function createDailyRoast({ api, backlog }) {
+    const state = await loadRoastState();
+    let failures = 0;
+
+    // 15:00 UTC plus up to 20 minutes, or shortly after a start later than that.
+    function nextRunAt(lastDate, now = Date.now()) {
+        const date = new Date(now);
+        const start = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), ROAST_HOUR_UTC);
+        const jitter = Math.floor(Math.random() * ROAST_JITTER_MS);
+        if (lastDate === utcDate(now)) return start + DAY_MS + jitter;
+        if (now < start) return start + jitter;
+        return now + (failures ? RETRY_MS : LATE_START_MS);
+    }
+
+    async function record(guildId, next) {
+        state[guildId] = next;
+        failures = 0;
+        try {
+            await writeData(STATE_FILE, state);
+        } catch (err) {
+            logger.error(`[roast] could not save roast state: ${err.message}`);
+        }
+    }
+
+    async function run(channel) {
+        const guildId = channel.guildId || channel.id;
+        const today = utcDate();
+        const saved = guildRoastState(state, guildId);
+        if (saved.date === today) return;
+        try {
+            const result = await generateRoast({
+                api,
+                messages: backlog.guildMessages(guildId),
+                state: saved,
+            });
+            if (result.skip) {
+                logger.info(`[roast] skipped ${today}: ${result.skip}`);
+                await record(guildId, { ...saved, date: today, skipped: true });
+                return;
+            }
+            const mention = `<@${result.target.id}>`;
+            const suffix = ` (${result.model})`;
+            const text = result.roast.slice(0, DISCORD_LIMIT - mention.length - 1 - suffix.length);
+            await channel.send({
+                content: `${mention} ${text}${suffix}`,
+                flags: MessageFlags.SuppressEmbeds,
+                allowedMentions: { users: [result.target.id] },
+            });
+            logger.info(`[roast] roasted ${result.target.name} for ${today} (${result.model})`);
+            await record(guildId, {
+                date: today,
+                skipped: false,
+                users: [...saved.users, result.target.id].slice(-RECENT_USERS),
+                angles: [...saved.angles, result.angleIndex].slice(-RECENT_ANGLES),
+                roasts: [...saved.roasts, text].slice(-RECENT_ROASTS),
+            });
+        } catch (err) {
+            failures += 1;
+            logger.error(`[roast] failed (${failures}/${MAX_FAILURES}): ${err.message}`);
+            if (failures >= MAX_FAILURES) {
+                logger.info(`[roast] skipped ${today}: gave up after ${failures} failures`);
+                await record(guildId, { ...saved, date: today, skipped: true });
+            }
+        }
+    }
+
+    function schedule(channel) {
+        const guildId = channel.guildId || channel.id;
+        const at = nextRunAt(guildRoastState(state, guildId).date);
+        logger.info(`[roast] next daily roast at ${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`);
+        setTimeout(async () => {
+            await run(channel);
+            schedule(channel);
+        }, Math.max(0, at - Date.now()));
+    }
+
+    return { start: schedule };
 }
