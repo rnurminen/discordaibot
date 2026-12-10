@@ -209,16 +209,11 @@ function answerPost(content) {
     };
 }
 
-function codeBlock(text, suffix = '') {
+function plainAnswer(text, suffix = '') {
     const answer = String(text || '').replace(/\s+$/, '');
     const tail = suffix ? ` ${suffix}` : '';
-    const body = `${answer}${tail}`;
-    const runs = body.match(/`+/g) || [];
-    const longest = runs.reduce((n, run) => Math.max(n, run.length), 0);
-    const fence = '`'.repeat(Math.max(3, longest + 1));
-    const overhead = fence.length * 2 + 2;
-    const room = Math.max(0, 2000 - overhead - tail.length);
-    return `${fence}\n${answer.slice(0, room)}${tail}\n${fence}`;
+    const room = Math.max(0, DISCORD_LIMIT - tail.length);
+    return `${answer.slice(0, room)}${tail}`;
 }
 
 function waitText(ms) {
@@ -383,7 +378,7 @@ export function createPrompt({ api, backlog }) {
                 name: await memberLabel(userId, displayName(message)),
                 username: message.author.username,
             }, message.guildId || message.channelId, history ? () => limiter.takeHistory(userId, Date.now()) : null);
-            await message.channel.send(answerPost(codeBlock(answer.text, `(${answer.model})`)));
+            await message.channel.send(answerPost(plainAnswer(answer.text, `(${answer.model})`)));
             const rounds = answer.toolRounds ? `, ${answer.toolRounds} tool rounds` : '';
             logger.info(`[!ai] ${actor} answered (${answer.text.length} chars, ${answer.model}${rounds})`);
         } catch (err) {
