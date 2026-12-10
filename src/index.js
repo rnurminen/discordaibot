@@ -11,15 +11,16 @@
 
 import 'dotenv/config';
 
-import { Client, Events, GatewayIntentBits } from 'discord.js';
+import { Client, Events, GatewayIntentBits, Partials } from 'discord.js';
 
 import { Api } from './api.js';
 import { createBacklog } from './backlog.js';
 import { loadConfig } from './config.js';
 import logger from './logger.js';
-import { fetchTextChannel, isHumanMessage } from './messages.js';
+import { fetchTextChannel, isHumanMessage, quietMessage } from './messages.js';
 import { createPrompt } from './prompt.js';
 import { createDailyRoast } from './roast.js';
+import { createUsageCommand } from './usage.js';
 
 let config;
 let api;
@@ -34,6 +35,7 @@ try {
 const backlog = await createBacklog();
 const roast = await createDailyRoast({ api, backlog });
 const prompt = createPrompt({ api });
+const usageCommand = createUsageCommand({ usage: api.usage });
 
 let chatQueue = Promise.resolve();
 
@@ -45,13 +47,22 @@ function enqueueChat(task) {
 
 async function handleChatMessage(message) {
     if (!isHumanMessage(message)) return;
-    if (prompt.matches(message)) await prompt.handle(message);
+    if (usageCommand.matches(message)) await usageCommand.handle(message);
+    else if (prompt.matches(message)) await prompt.handle(message);
 }
 
 async function openChatChannel(readyClient) {
     const channel = await fetchTextChannel(readyClient, config.chatChannelId, 'chat channel');
     const chatName = channel.name ? `#${channel.name}` : config.chatChannelId;
     logger.info(`Chat channel ${chatName}: !ai <prompt> or @${readyClient.user.username} (${api.model})`);
+    try {
+        const { usd, budget, cutoff, paused } = await api.usage.status();
+        logger.info(`Budget: $${usd.toFixed(2)} of $${budget} used this month, AI pauses at $${cutoff}${paused ? ' (paused now)' : ''}`);
+    } catch (err) {
+        logger.error(`Could not read data/usage.json: ${err.message}`);
+    }
+    api.usage.setNotifier((text) => channel.send(quietMessage(text)));
+    await api.usage.announce();
     try {
         const added = await backlog.fill(channel);
         logger.info(`Backlog: backfilled ${added} messages from ${chatName}`);
@@ -67,6 +78,8 @@ const client = new Client({
         GatewayIntentBits.GuildMessages,
         GatewayIntentBits.MessageContent,
     ],
+    // Edits and deletes of messages from before this run arrive as partials.
+    partials: [Partials.Message],
 });
 
 client.on(Events.Error, (err) => {
@@ -98,6 +111,14 @@ client.on(Events.MessageCreate, (message) => {
     if (message.channelId !== config.chatChannelId) return;
     backlog.add(message);
     enqueueChat(() => handleChatMessage(message));
+});
+
+client.on(Events.MessageUpdate, (oldMessage, message) => {
+    if (message.channelId === config.chatChannelId) backlog.update(message);
+});
+
+client.on(Events.MessageDelete, (message) => {
+    if (message.channelId === config.chatChannelId) backlog.remove(message.id);
 });
 
 client.login(config.token).catch((err) => {

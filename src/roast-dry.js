@@ -43,7 +43,12 @@ if (result.candidates) {
 if (result.skip) {
     console.log(`Skipped: ${result.skip}`);
 } else {
-    console.log(`Target: ${result.target.name} (${result.target.id})`);
-    console.log(`Angle: ${result.angle}`);
-    console.log(`Roast: ${result.roast} (${result.model})`);
+    result.drafts.forEach((draft, i) => {
+        const picked = draft === result.best ? '  <-- picked' : '';
+        console.log(`\nDraft ${i + 1}${picked}`);
+        console.log(`Target: ${draft.target ? `${draft.target.name} (${draft.target.id})` : 'not a candidate'}`);
+        console.log(`Angle: ${draft.angle || 'none'}`);
+        console.log(`Roast: ${draft.roast}`);
+    });
+    console.log(`\nModel: ${result.model}`);
 }

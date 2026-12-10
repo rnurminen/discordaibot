@@ -76,34 +76,69 @@ export async function createBacklog() {
         if (!saveTimer) saveTimer = setTimeout(save, SAVE_DELAY_MS);
     }
 
+    function isSelf(message, user) {
+        return Boolean(user?.id) && user.id === message.client?.user?.id;
+    }
+
+    // The bot's own posts are kept for context, under a name the prompt explains.
+    function nameOf(message, member, user) {
+        const name = displayName(member, user);
+        return isSelf(message, user) && name ? `${name} (you)` : name;
+    }
+
+    function contentOf(message) {
+        return (message.cleanContent || '').trim()
+            || (message.attachments?.size ? '[attachment]' : '');
+    }
+
     function replyOf(message) {
         const id = message.reference?.messageId;
         if (!id) return null;
         const user = message.mentions?.repliedUser;
         const authorName = messages.get(id)?.authorName
-            || displayName(message.mentions?.members?.get(user?.id), user);
+            || nameOf(message, message.mentions?.members?.get(user?.id), user);
         return { id, authorName };
     }
 
     function add(message) {
-        if (!isHumanMessage(message) || messages.has(message.id)) return false;
-        if (message.createdTimestamp < windowStart()) return false;
-        const content = (message.cleanContent || '').trim()
-            || (message.attachments?.size ? '[attachment]' : '');
+        const self = isSelf(message, message.author) && !message.system;
+        if (!self && !isHumanMessage(message)) return false;
+        if (messages.has(message.id) || message.createdTimestamp < windowStart()) return false;
+        const content = contentOf(message);
         if (!content) return false;
-        messages.set(message.id, {
+        const entry = {
             id: message.id,
             guildId: message.guildId || message.channelId,
             channelId: message.channelId,
             channelName: message.channel?.name || '',
             authorId: message.author.id,
-            authorName: displayName(message.member, message.author) || 'someone',
+            authorName: nameOf(message, message.member, message.author) || 'someone',
             timestamp: message.createdTimestamp,
             content,
             replyTo: replyOf(message),
-        });
+        };
+        if (self) entry.self = true;
+        messages.set(message.id, entry);
         scheduleSave();
         return true;
+    }
+
+    function remove(id) {
+        if (messages.delete(id)) scheduleSave();
+    }
+
+    // An edit. A partial update without the new text is ignored.
+    function update(message) {
+        const entry = messages.get(message.id);
+        if (!entry || typeof message.content !== 'string') return;
+        const content = contentOf(message);
+        if (!content) {
+            remove(message.id);
+            return;
+        }
+        if (content === entry.content) return;
+        entry.content = content;
+        scheduleSave();
     }
 
     // Fetches what was posted while the bot was down, never from before the window.
@@ -129,6 +164,8 @@ export async function createBacklog() {
 
     return {
         add,
+        remove,
+        update,
         fill,
 
         guildMessages(guildId) {

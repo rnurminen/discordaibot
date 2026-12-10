@@ -30,6 +30,10 @@ const MAX_TRANSCRIPT_CHARS = 150_000;
 const RECENT_USERS = 7;
 const RECENT_ANGLES = 6;
 const RECENT_ROASTS = 4;
+const ANGLE_CHOICES = 3;
+const ROAST_ATTEMPTS = 2;
+const ROAST_MAX_TOKENS = 16_000;
+const ROAST_TIMEOUT_MS = 180_000;
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 const ANGLES = [
@@ -78,8 +82,11 @@ const pickFreshIndex = (length, recentIndexes) => {
     return pool[Math.floor(Math.random() * pool.length)];
 };
 
-function buildDailyRoastPrompt({ candidates, recentRoasts = [], recentAngles = [] }) {
-    const angleIndex = pickFreshIndex(ANGLES.length, recentAngles);
+function buildDailyRoastPrompt({ candidates, recentRoasts = [], recentAngles = [], selfName = '' }) {
+    const angleIndexes = [];
+    while (angleIndexes.length < ANGLE_CHOICES) {
+        angleIndexes.push(pickFreshIndex(ANGLES.length, [...recentAngles, ...angleIndexes]));
+    }
     const lines = [
         'You are the resident roast comic of a small Discord server of friends. Once a day you read the last two days of chat and roast one person. The goal is to make the whole chat laugh, including the person being roasted.',
         '',
@@ -88,7 +95,8 @@ function buildDailyRoastPrompt({ candidates, recentRoasts = [], recentAngles = [
         'Choose the target from the allowed list below. Pick whoever gives you the best material; the list is in order of preference, so when material is roughly equal, pick the one listed first.',
         '',
         'How to make it funny:',
-        '- Think of several different premises first. Use only the funniest one and commit to it.',
+        '- Write three genuinely different drafts. Each one is built on a different premise, and on a different target when the material allows.',
+        '- Then judge the three honestly, the way the chat would, and pick the one most likely to get the biggest laugh.',
         '- Build around one specific thing they said or did. Do not list everything they said.',
         '- Other people\'s messages can be setup (what they were replying to, how others reacted), but the target is the only one being roasted.',
         '- Put the funniest words at the very end. The last line is the punchline, not a summary.',
@@ -96,9 +104,10 @@ function buildDailyRoastPrompt({ candidates, recentRoasts = [], recentAngles = [
         '- Quote them at most once, and keep the quote short.',
         '- Surprising beats insulting.',
         '',
-        `Angle: ${ANGLES[angleIndex]}`,
+        'Angles. Each draft uses one of these, or no angle at all when a straight roast fits the material better:',
+        ...angleIndexes.map((index, i) => `${i + 1}. ${ANGLES[index]}`),
         'Perform the angle directly; never refer to the narrator, critic, format, or angle itself.',
-        `Length and shape: ${pickWeighted(SHAPES).text}`,
+        `Length and shape of each draft: ${pickWeighted(SHAPES).text}`,
         '',
         'Avoid:',
         '- Opening with "Oh," "Well," or "Wow," or with their name followed by a comma.',
@@ -120,6 +129,12 @@ function buildDailyRoastPrompt({ candidates, recentRoasts = [], recentAngles = [
         'Allowed targets (id: name), in order of preference:',
         ...candidates.map((c) => `- ${c.id}: ${c.name}`),
     ];
+    if (selfName) {
+        lines.push(
+            '',
+            `Messages from "${selfName}" are your own earlier posts. Replies and reactions to them are fair material, but never roast yourself.`,
+        );
+    }
     if (recentRoasts.length) {
         lines.push(
             '',
@@ -129,10 +144,11 @@ function buildDailyRoastPrompt({ candidates, recentRoasts = [], recentAngles = [
     }
     lines.push(
         '',
-        'Reply with JSON only, no code fences: {"target_id": "<id from the allowed list>", "roast": "<the roast text>"}',
+        'Reply with JSON only, no code fences:',
+        '{"drafts": [{"target_id": "<id from the allowed list>", "angle": <1, 2, 3, or null for no angle>, "roast": "<the roast text>"}, ...], "best": <index of the funniest draft, counting from 0>}',
         'If there is genuinely nothing worth roasting, reply {"skip": true}.',
     );
-    return { prompt: lines.join('\n'), angleIndex };
+    return { prompt: lines.join('\n'), angleIndexes };
 }
 
 function utcDate(now = Date.now()) {
@@ -158,6 +174,7 @@ export function guildRoastState(state, guildId) {
 function pickCandidates(messages, recentUsers) {
     const users = new Map();
     for (const entry of messages) {
+        if (entry.self) continue;
         const user = users.get(entry.authorId) || { id: entry.authorId, name: '', count: 0, chars: 0 };
         user.name = entry.authorName;
         user.count += 1;
@@ -208,39 +225,58 @@ function parseReply(text) {
     }
 }
 
-// Picks a target and writes the roast. Returns { skip: reason } when there is nothing to post.
-export async function generateRoast({ api, messages, state }) {
-    if (messages.length < MIN_GUILD_MESSAGES) {
-        return { skip: `only ${messages.length} messages in the backlog` };
-    }
-    const candidates = pickCandidates(messages, state.users);
-    if (!candidates.length) return { skip: 'nobody has enough messages' };
-
-    const { prompt, angleIndex } = buildDailyRoastPrompt({
+// One model call. Returns { skip }, { bad } for a reply with no usable draft, or the drafts.
+async function draftRoasts({ api, messages, state, candidates }) {
+    const { prompt, angleIndexes } = buildDailyRoastPrompt({
         candidates,
         recentRoasts: state.roasts,
         recentAngles: state.angles,
+        selfName: messages.find((entry) => entry.self)?.authorName,
     });
     const result = await api.complete({
         system: prompt,
         user: `Chat transcript for the last two days (UTC):\n\n${formatTranscript(messages)}`,
         temperature: 1,
+        thinking: true,
+        maxTokens: ROAST_MAX_TOKENS,
+        timeoutMs: ROAST_TIMEOUT_MS,
     });
     const reply = parseReply(result.text);
-    if (!reply) return { skip: `unreadable reply: ${clip(result.text)}`, candidates };
-    if (reply.skip === true) return { skip: 'the model found nothing worth roasting', candidates };
-    const target = candidates.find((user) => user.id === String(reply.target_id));
-    if (!target) return { skip: `target ${clip(reply.target_id)} is not a candidate`, candidates };
-    const roast = typeof reply.roast === 'string' ? reply.roast.trim() : '';
-    if (!roast) return { skip: 'the reply had no roast text', candidates };
-    return {
-        target,
-        roast,
-        model: result.model,
-        angleIndex,
-        angle: ANGLES[angleIndex],
-        candidates,
-    };
+    if (!reply) return { bad: `unreadable reply: ${clip(result.text)}` };
+    if (reply.skip === true) return { skip: 'the model found nothing worth roasting' };
+
+    const drafts = (Array.isArray(reply.drafts) ? reply.drafts : []).map((draft) => {
+        const angleIndex = Number.isInteger(draft?.angle) ? angleIndexes[draft.angle - 1] ?? null : null;
+        return {
+            target: candidates.find((user) => user.id === String(draft?.target_id)) || null,
+            roast: typeof draft?.roast === 'string' ? draft.roast.trim() : '',
+            angleIndex,
+            angle: angleIndex === null ? null : ANGLES[angleIndex],
+        };
+    });
+    const valid = (draft) => Boolean(draft?.target && draft.roast);
+    const best = valid(drafts[reply.best]) ? drafts[reply.best] : drafts.find(valid);
+    if (!best) return { bad: `no usable draft: ${clip(result.text)}` };
+    return { drafts, best, model: result.model };
+}
+
+// Picks a target and writes the roast. Returns { skip: reason } when there is nothing to post.
+export async function generateRoast({ api, messages, state }) {
+    const spoken = messages.filter((entry) => !entry.self);
+    if (spoken.length < MIN_GUILD_MESSAGES) {
+        return { skip: `only ${spoken.length} messages in the backlog` };
+    }
+    const candidates = pickCandidates(messages, state.users);
+    if (!candidates.length) return { skip: 'nobody has enough messages' };
+
+    let result;
+    for (let attempt = 1; attempt <= ROAST_ATTEMPTS; attempt += 1) {
+        result = await draftRoasts({ api, messages, state, candidates });
+        if (!result.bad) break;
+        logger.warn(`[roast] attempt ${attempt}/${ROAST_ATTEMPTS}: ${result.bad}`);
+    }
+    if (result.bad) return { skip: result.bad, candidates };
+    return { ...result, candidates };
 }
 
 export async function createDailyRoast({ api, backlog }) {
@@ -273,6 +309,11 @@ export async function createDailyRoast({ api, backlog }) {
         const saved = guildRoastState(state, guildId);
         if (saved.date === today) return;
         try {
+            if (await api.usage.paused()) {
+                logger.info(`[roast] skipped ${today}: out of AI budget for this month`);
+                await record(guildId, { ...saved, date: today, skipped: true });
+                return;
+            }
             const result = await generateRoast({
                 api,
                 messages: backlog.guildMessages(guildId),
@@ -283,20 +324,24 @@ export async function createDailyRoast({ api, backlog }) {
                 await record(guildId, { ...saved, date: today, skipped: true });
                 return;
             }
-            const mention = `<@${result.target.id}>`;
+            const { best } = result;
+            const mention = `<@${best.target.id}>`;
             const suffix = ` (${result.model})`;
-            const text = result.roast.slice(0, DISCORD_LIMIT - mention.length - 1 - suffix.length);
+            const text = best.roast.slice(0, DISCORD_LIMIT - mention.length - 1 - suffix.length);
             await channel.send({
                 content: `${mention} ${text}${suffix}`,
                 flags: MessageFlags.SuppressEmbeds,
-                allowedMentions: { users: [result.target.id] },
+                allowedMentions: { users: [best.target.id] },
             });
-            logger.info(`[roast] roasted ${result.target.name} for ${today} (${result.model})`);
+            logger.info(`[roast] roasted ${best.target.name} for ${today} (${result.model})`);
+            for (const draft of result.drafts) {
+                if (draft !== best) logger.info(`[roast] draft not posted (${draft.target?.name || 'unknown target'}): ${draft.roast}`);
+            }
             await record(guildId, {
                 date: today,
                 skipped: false,
-                users: [...saved.users, result.target.id].slice(-RECENT_USERS),
-                angles: [...saved.angles, result.angleIndex].slice(-RECENT_ANGLES),
+                users: [...saved.users, best.target.id].slice(-RECENT_USERS),
+                angles: (best.angleIndex === null ? saved.angles : [...saved.angles, best.angleIndex]).slice(-RECENT_ANGLES),
                 roasts: [...saved.roasts, text].slice(-RECENT_ROASTS),
             });
         } catch (err) {
