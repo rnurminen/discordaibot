@@ -11,7 +11,7 @@
 
 import { MessageFlags } from 'discord.js';
 import logger from './logger.js';
-import { contextBlock } from './members.js';
+import { contextBlock, withMemberNames } from './members.js';
 import { clip } from './messages.js';
 import { readData, writeData } from './state.js';
 
@@ -289,7 +289,8 @@ async function draftRoasts({ api, messages, state, candidates }) {
 }
 
 // Picks a target and writes the roast. Returns { skip: reason } when there is nothing to post.
-export async function generateRoast({ api, messages, state }) {
+export async function generateRoast({ api, messages: recorded, state }) {
+    const messages = await withMemberNames(recorded);
     const spoken = messages.filter((entry) => !entry.self);
     if (spoken.length < MIN_GUILD_MESSAGES) {
         return { skip: `only ${spoken.length} messages in the backlog` };

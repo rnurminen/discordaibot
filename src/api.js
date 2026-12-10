@@ -10,6 +10,7 @@
 
 
 import Anthropic from '@anthropic-ai/sdk';
+import logger from './logger.js';
 import { createUsage } from './usage.js';
 
 const DEFAULT_MODEL = 'claude-opus-5-5';
@@ -32,20 +33,28 @@ function apiError(err) {
     return err.status ? `${err.status} ${detail}` : detail;
 }
 
-// Runs every tool call in a response and returns the tool_result blocks. A
-// failed or unknown tool is reported to the model instead of thrown.
+// Runs the first tool call in a response and returns the tool_result blocks.
+// Only one call runs per round, so a round costs at most one tool result
+// however many calls the model makes at once. A failed or unknown tool is
+// reported to the model without the error text, which is only logged.
 async function runTools(tools, content) {
     const results = [];
     for (const block of content) {
         if (block.type !== 'tool_use') continue;
-        const tool = tools.find((candidate) => candidate.name === block.name);
         const result = { type: 'tool_result', tool_use_id: block.id };
-        try {
-            if (!tool) throw new Error(`Unknown tool: ${block.name}`);
-            result.content = String(await tool.run(block.input));
-        } catch (err) {
-            result.content = briefError(err);
+        if (results.length) {
+            result.content = 'Not run: one tool call at a time.';
             result.is_error = true;
+        } else {
+            try {
+                const tool = tools.find((candidate) => candidate.name === block.name);
+                if (!tool) throw new Error('unknown tool');
+                result.content = String(await tool.run(block.input)) || 'No result.';
+            } catch (err) {
+                logger.error(`Tool ${briefError(block.name)} failed: ${briefError(err)}`);
+                result.content = 'The tool failed.';
+                result.is_error = true;
+            }
         }
         results.push(result);
     }

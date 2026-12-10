@@ -22,13 +22,17 @@ The bot only reads and answers in the channel named by `DISCORD_CHAT_CHANNEL_ID`
 
 `!ai <prompt>` asks that question. Mentioning the bot does the same thing: `@Botname <prompt>`. The text after the mention is the question. The bot tells it to keep the answer short: a sentence or two for a simple question, a short paragraph for a broader one. The reply names the model that answered.
 
-The model can read the chat backlog (see Daily roast) with a `read_chat_history` tool when a question is about what people said, or asks for a roast of someone. It can filter by person and by how many hours back, and gets at most 300 messages or 60,000 characters per call, newest kept. A person is found by user id, by the display name they use now, or by an id or name in `data/members.json`. A question can use the tool up to three times. A roast asked for this way follows the daily roast's rules but leaves its state alone.
+The model can read the chat backlog (see Daily roast) with a `read_chat_history` tool when a question is about what people said, or asks for a roast of someone. It can filter by person and by how many hours back, and gets at most 300 messages per call, newest kept. A person is found by user id, by the name they go by in the transcript, or by an id or name in `data/members.json`. A question can use the tool up to three times, one call at a time, and gets at most 60,000 characters of chat from all its calls together. A roast asked for this way follows the daily roast's rules but leaves its state alone.
 
-To keep one person from running up the bill, each user gets one request every 20 seconds, 15 per rolling hour, and 40 per UTC day. All users together get 150 per UTC day. A request counts once, however many times it uses the tool. A prompt may be at most 1000 characters, and an answer at most 800 tokens, or 1500 tokens when it used the tool. Answers run at low effort, so the model's thinking, which counts toward those tokens, stays short. When a limit is hit the bot says once when to try again, then ignores that user until the limit clears. The limits are constants at the top of `src/prompt.js` and are kept in memory, so a restart clears them.
+To keep one person from running up the bill, each user gets one request every 20 seconds, 15 per rolling hour, and 40 per UTC day. All users together get 150 per UTC day. A request counts once, however many times it uses the tool. Reading the chat history has its own limit: 5 requests per user and 20 for all users together, per UTC day. Over that, a question is still answered, but without the tool. A prompt may be at most 1000 characters, and an answer at most 800 tokens, or 1500 tokens when it used the tool. Answers run at low effort, so the model's thinking, which counts toward those tokens, stays short. When a limit is hit the bot says once when to try again, then ignores that user until the limit clears. The limits are constants at the top of `src/prompt.js` and are kept in memory, so a restart clears them.
+
+Up to three questions are answered at the same time, one per user. A fourth gets `Busy, try again in a moment.` `!usage` never waits for an answer.
 
 ## Regulars
 
 `data/members.json` gives the model background on the server and its regulars, for both answers and roasts. Copy `members.example.json` to start one. People are matched by Discord user id, or by display name or username for an entry whose id is not in view. The file is optional and is read again whenever it changes, so edits need no restart.
+
+In every transcript the model reads, and as the asker of a question, a regular with a user id in the file goes by their first name in the file, whatever display name they use at the moment. Someone else who takes one of those names shows up as `Name (different user)`, so they cannot pass for the regular. A regular listed without an id cannot be told apart this way.
 
 ## Daily roast
 

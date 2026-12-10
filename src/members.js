@@ -79,6 +79,49 @@ export async function membersNamed(query) {
         || entry.names.some((name) => name.toLowerCase() === wanted));
 }
 
+// The regulars that can be told apart by user id: the name each id goes by,
+// and every name they have in the file, lowercased.
+async function regulars() {
+    const data = await loadMembers();
+    const byId = new Map();
+    const taken = new Set();
+    for (const entry of data?.members || []) {
+        if (!entry.ids.length || !entry.names.length) continue;
+        for (const id of entry.ids) byId.set(id, entry.names[0]);
+        for (const name of entry.names) taken.add(name.toLowerCase());
+    }
+    return { byId, taken };
+}
+
+function labelOf({ byId, taken }, id, name) {
+    if (byId.has(id)) return byId.get(id);
+    return taken.has(String(name).trim().toLowerCase()) ? `${name} (different user)` : name;
+}
+
+// The name a person goes by in prompts and transcripts. A regular, known by
+// user id, goes by their first name in data/members.json whatever display
+// name they use now, so nobody can pass for them by taking their name. Anyone
+// else keeps their display name, marked when it is one of a regular's names.
+export async function memberLabel(id, name) {
+    return labelOf(await regulars(), id, name);
+}
+
+// Copies of backlog entries named that way, the reply targets too. A regular
+// keeps the display name they used as `alias`.
+export async function withMemberNames(messages) {
+    const known = await regulars();
+    const byMessage = new Map(messages.map((entry) => [entry.id, entry]));
+    return messages.map((entry) => {
+        const copy = { ...entry, authorName: labelOf(known, entry.authorId, entry.authorName) };
+        if (known.byId.has(entry.authorId)) copy.alias = entry.authorName;
+        const target = byMessage.get(entry.replyTo?.id);
+        if (target) {
+            copy.replyTo = { ...entry.replyTo, authorName: labelOf(known, target.authorId, target.authorName) };
+        }
+        return copy;
+    });
+}
+
 // Pairs each member with the person in view, by user id first. Members left
 // without an id match are then tried by display name or username.
 function matchPeople(members, people) {

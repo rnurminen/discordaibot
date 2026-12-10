@@ -39,14 +39,8 @@ const roast = await createDailyRoast({ api, backlog });
 const prompt = createPrompt({ api, backlog });
 const usageCommand = createUsageCommand({ usage: api.usage });
 
-let chatQueue = Promise.resolve();
-
-function enqueueChat(task) {
-    const run = chatQueue.then(task, task);
-    chatQueue = run.then(() => undefined, () => undefined);
-    return run;
-}
-
+// Commands are not queued: !usage never waits behind an answer, and prompt.js
+// decides how many answers run at once.
 async function handleChatMessage(message) {
     if (!isHumanMessage(message)) return;
     if (usageCommand.matches(message)) await usageCommand.handle(message);
@@ -112,7 +106,7 @@ client.once(Events.ClientReady, async (readyClient) => {
 client.on(Events.MessageCreate, (message) => {
     if (message.channelId !== config.chatChannelId) return;
     backlog.add(message);
-    enqueueChat(() => handleChatMessage(message));
+    handleChatMessage(message).catch((err) => logger.error(`Chat message failed: ${err.message}`));
 });
 
 client.on(Events.MessageUpdate, (oldMessage, message) => {
