@@ -70,6 +70,15 @@ export async function loadMembers() {
     return cache.data;
 }
 
+// The regulars that `query` names, by user id or by name, case-insensitive.
+export async function membersNamed(query) {
+    const data = await loadMembers();
+    const wanted = String(query || '').trim().toLowerCase();
+    if (!data || !wanted) return [];
+    return data.members.filter((entry) => entry.ids.includes(wanted)
+        || entry.names.some((name) => name.toLowerCase() === wanted));
+}
+
 // Pairs each member with the person in view, by user id first. Members left
 // without an id match are then tried by display name or username.
 function matchPeople(members, people) {

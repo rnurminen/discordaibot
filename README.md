@@ -22,7 +22,9 @@ The bot only reads and answers in the channel named by `DISCORD_CHAT_CHANNEL_ID`
 
 `!ai <prompt>` asks that question. Mentioning the bot does the same thing: `@Botname <prompt>`. The text after the mention is the question. The bot tells it to keep the answer short: a sentence or two for a simple question, a short paragraph for a broader one. The reply names the model that answered.
 
-To keep one person from running up the bill, each user gets one request every 20 seconds, 15 per rolling hour, and 40 per UTC day. All users together get 150 per UTC day. A prompt may be at most 1000 characters, and an answer at most 800 tokens. Answers run at low effort, so the model's thinking, which counts toward those tokens, stays short. When a limit is hit the bot says once when to try again, then ignores that user until the limit clears. The limits are constants at the top of `src/prompt.js` and are kept in memory, so a restart clears them.
+The model can read the chat backlog (see Daily roast) with a `read_chat_history` tool when a question is about what people said, or asks for a roast of someone. It can filter by person and by how many hours back, and gets at most 300 messages or 60,000 characters per call, newest kept. A person is found by user id, by the display name they use now, or by an id or name in `data/members.json`. A question can use the tool up to three times. A roast asked for this way follows the daily roast's rules but leaves its state alone.
+
+To keep one person from running up the bill, each user gets one request every 20 seconds, 15 per rolling hour, and 40 per UTC day. All users together get 150 per UTC day. A request counts once, however many times it uses the tool. A prompt may be at most 1000 characters, and an answer at most 800 tokens, or 1500 tokens when it used the tool. Answers run at low effort, so the model's thinking, which counts toward those tokens, stays short. When a limit is hit the bot says once when to try again, then ignores that user until the limit clears. The limits are constants at the top of `src/prompt.js` and are kept in memory, so a restart clears them.
 
 ## Regulars
 

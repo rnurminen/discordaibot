@@ -36,7 +36,7 @@ try {
 if (!await loadMembers()) logger.info('Members: no data/members.json, running without background on the regulars');
 const backlog = await createBacklog();
 const roast = await createDailyRoast({ api, backlog });
-const prompt = createPrompt({ api });
+const prompt = createPrompt({ api, backlog });
 const usageCommand = createUsageCommand({ usage: api.usage });
 
 let chatQueue = Promise.resolve();

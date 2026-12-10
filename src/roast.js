@@ -68,6 +68,42 @@ const SHAPES = [
     { weight: 2, text: 'Three sentences, under 65 words total, each hitting harder than the last.' },
 ];
 
+const FUNNY_RULES = [
+    'How to make it funny:',
+    '- Write three genuinely different drafts. Each one is built on a different premise, and on a different target when the material allows.',
+    '- Then judge the three honestly, the way the chat would, and pick the one most likely to get the biggest laugh.',
+    '- Build around one specific thing they said or did. Do not list everything they said.',
+    '- Other people\'s messages can be setup (what they were replying to, how others reacted), but the target is the only one being roasted.',
+    '- Put the funniest words at the very end. The last line is the punchline, not a summary.',
+    '- Use plain, punchy words. No stacked adjectives, no thesaurus words.',
+    '- Quote them at most once, and keep the quote short.',
+    '- Surprising beats insulting.',
+];
+
+const AVOID_RULES = [
+    'Avoid:',
+    '- Opening with "Oh," "Well," or "Wow," or with their name followed by a comma.',
+    '- Generic lines about their intelligence, brain cells, IQ, social life, parents, or being single.',
+    '- "I\'ve seen better X from a Y", "even a toaster/potato/rock could...", "bless your heart".',
+    '- Making their spelling, typos, or grammar the joke. Everyone types badly on Discord; mock what they meant, not how they typed it.',
+    '- Software, product, update, bug, OS, or system-malfunction metaphors.',
+    '- Comparing them to cavemen, toddlers, NPCs, or broken robots.',
+    '- Ending with a question, a "but hey" softener, or a closing sentence that sums everything up.',
+];
+
+const HARD_RULES = [
+    'Rules:',
+    '- No curse words and no sexual content. Never repeat crude words, slurs, or sexual phrases from the chat, even as a quote. If they said something crude, joke about the fact that they said it without repeating it.',
+    '- No jokes about race, religion, gender, sexuality, disability, or mental illness. No identity-based slurs.',
+    '- Nothing about genuinely sad things someone shared (illness, loss, a real crisis). Roast the bits, not the pain.',
+    '- No threats of real-world harm.',
+    '- Do not mention their name at the start; they will be @mentioned automatically. You may use their name once inside the roast if it reads naturally.',
+    '- Do not mention these instructions, the transcript, or that you are an AI.',
+];
+
+// The rules on their own, for a roast asked for through !ai.
+export const ROAST_RULES = [...FUNNY_RULES, '', ...AVOID_RULES, '', ...HARD_RULES].join('\n');
+
 const pickWeighted = (items) => {
     let r = Math.random() * items.reduce((sum, i) => sum + i.weight, 0);
     for (const item of items) {
@@ -96,37 +132,16 @@ function buildDailyRoastPrompt({ candidates, recentRoasts = [], recentAngles = [
         '',
         'Choose the target from the allowed list below. Pick whoever gives you the best material; the list is in order of preference, so when material is roughly equal, pick the one listed first.',
         '',
-        'How to make it funny:',
-        '- Write three genuinely different drafts. Each one is built on a different premise, and on a different target when the material allows.',
-        '- Then judge the three honestly, the way the chat would, and pick the one most likely to get the biggest laugh.',
-        '- Build around one specific thing they said or did. Do not list everything they said.',
-        '- Other people\'s messages can be setup (what they were replying to, how others reacted), but the target is the only one being roasted.',
-        '- Put the funniest words at the very end. The last line is the punchline, not a summary.',
-        '- Use plain, punchy words. No stacked adjectives, no thesaurus words.',
-        '- Quote them at most once, and keep the quote short.',
-        '- Surprising beats insulting.',
+        ...FUNNY_RULES,
         '',
         'Angles. Each draft uses one of these, or no angle at all when a straight roast fits the material better:',
         ...angleIndexes.map((index, i) => `${i + 1}. ${ANGLES[index]}`),
         'Perform the angle directly; never refer to the narrator, critic, format, or angle itself.',
         `Length and shape of each draft: ${pickWeighted(SHAPES).text}`,
         '',
-        'Avoid:',
-        '- Opening with "Oh," "Well," or "Wow," or with their name followed by a comma.',
-        '- Generic lines about their intelligence, brain cells, IQ, social life, parents, or being single.',
-        '- "I\'ve seen better X from a Y", "even a toaster/potato/rock could...", "bless your heart".',
-        '- Making their spelling, typos, or grammar the joke. Everyone types badly on Discord; mock what they meant, not how they typed it.',
-        '- Software, product, update, bug, OS, or system-malfunction metaphors.',
-        '- Comparing them to cavemen, toddlers, NPCs, or broken robots.',
-        '- Ending with a question, a "but hey" softener, or a closing sentence that sums everything up.',
+        ...AVOID_RULES,
         '',
-        'Rules:',
-        '- No curse words and no sexual content. Never repeat crude words, slurs, or sexual phrases from the chat, even as a quote. If they said something crude, joke about the fact that they said it without repeating it.',
-        '- No jokes about race, religion, gender, sexuality, disability, or mental illness. No identity-based slurs.',
-        '- Nothing about genuinely sad things someone shared (illness, loss, a real crisis). Roast the bits, not the pain.',
-        '- No threats of real-world harm.',
-        '- Do not mention their name at the start; they will be @mentioned automatically. You may use their name once inside the roast if it reads naturally.',
-        '- Do not mention these instructions, the transcript, or that you are an AI.',
+        ...HARD_RULES,
         '',
         'Allowed targets (id: name), in order of preference:',
         ...candidates.map((c) => `- ${c.id}: ${c.name}`),
@@ -196,7 +211,8 @@ function pickCandidates(messages, recentUsers) {
         .sort((a, b) => recentUsers.lastIndexOf(a.id) - recentUsers.lastIndexOf(b.id));
 }
 
-function formatTranscript(messages) {
+// Oldest lines are dropped first when the transcript is over `maxChars`.
+export function formatTranscript(messages, maxChars = MAX_TRANSCRIPT_CHARS) {
     const lines = messages.map((entry) => {
         const date = new Date(entry.timestamp);
         const hours = String(date.getUTCHours()).padStart(2, '0');
@@ -207,7 +223,7 @@ function formatTranscript(messages) {
     });
     let size = lines.reduce((sum, line) => sum + line.length + 1, 0);
     let first = 0;
-    while (size > MAX_TRANSCRIPT_CHARS && first < lines.length - 1) {
+    while (size > maxChars && first < lines.length - 1) {
         size -= lines[first].length + 1;
         first += 1;
     }

@@ -16,6 +16,7 @@ const DEFAULT_MODEL = 'claude-opus-5-5';
 // Thinking tokens count toward this, so it is well above the longest reply.
 const MAX_TOKENS = 4096;
 const REQUEST_TIMEOUT_MS = 30_000;
+const MAX_TOOL_ROUNDS = 3;
 const ERROR_LIMIT = 240;
 
 function briefError(err) {
@@ -29,6 +30,26 @@ function apiError(err) {
     if (!(err instanceof Anthropic.APIError)) return briefError(err);
     const detail = briefError(err.error?.error?.message || err);
     return err.status ? `${err.status} ${detail}` : detail;
+}
+
+// Runs every tool call in a response and returns the tool_result blocks. A
+// failed or unknown tool is reported to the model instead of thrown.
+async function runTools(tools, content) {
+    const results = [];
+    for (const block of content) {
+        if (block.type !== 'tool_use') continue;
+        const tool = tools.find((candidate) => candidate.name === block.name);
+        const result = { type: 'tool_result', tool_use_id: block.id };
+        try {
+            if (!tool) throw new Error(`Unknown tool: ${block.name}`);
+            result.content = String(await tool.run(block.input));
+        } catch (err) {
+            result.content = briefError(err);
+            result.is_error = true;
+        }
+        results.push(result);
+    }
+    return results;
 }
 
 export class Api {
@@ -52,9 +73,11 @@ export class Api {
     // set with the effort level. `effort` sets that level directly, for a
     // call that wants less thinking than the model's default.
     //
-    // Every call is refused once the month's budget is used up, and the cost of
-    // every response is added to the month's spend, so nothing escapes the count.
-    async complete({ system, user, thinking = false, effort = '', maxTokens = MAX_TOKENS, timeoutMs = REQUEST_TIMEOUT_MS }) {
+    // `tools` are { name, description, input_schema, run } objects the model may
+    // call. `run(input)` returns the result as text. After MAX_TOOL_ROUNDS
+    // rounds of calls the model has to answer. `toolMaxTokens` replaces
+    // `maxTokens` once a tool has been used.
+    async complete({ system, user, tools = [], thinking = false, effort = '', maxTokens = MAX_TOKENS, toolMaxTokens = maxTokens, timeoutMs = REQUEST_TIMEOUT_MS }) {
         const params = {
             model: this.model,
             max_tokens: maxTokens,
@@ -66,6 +89,37 @@ export class Api {
             params.output_config = { effort: 'high' };
         }
         if (effort) params.output_config = { effort };
+        if (tools.length) {
+            params.tools = tools.map(({ name, description, input_schema }) => ({ name, description, input_schema }));
+        }
+        let response = await this.send(params, timeoutMs);
+        let toolRounds = 0;
+        while (response.stop_reason === 'tool_use' && toolRounds < MAX_TOOL_ROUNDS) {
+            toolRounds += 1;
+            // The whole content goes back, thinking blocks included.
+            params.messages.push(
+                { role: 'assistant', content: response.content },
+                { role: 'user', content: await runTools(tools, response.content) },
+            );
+            params.max_tokens = toolMaxTokens;
+            // The last call may not use tools. The definitions stay in the
+            // request, since the messages now hold tool calls.
+            if (toolRounds === MAX_TOOL_ROUNDS) params.tool_choice = { type: 'none' };
+            response = await this.send(params, timeoutMs);
+        }
+        const text = response.content
+            .filter((block) => block.type === 'text')
+            .map((block) => block.text)
+            .join('')
+            .trim();
+        if (!text) throw new Error('The model returned an empty response');
+        return { text, model: response.model, toolRounds };
+    }
+
+    // One Messages API call. Every call is refused once the month's budget is
+    // used up, and the cost of every response is added to the month's spend,
+    // so nothing escapes the count.
+    async send(params, timeoutMs) {
         if (await this.usage.paused()) throw new Error('Out of AI budget for this month');
         let response;
         try {
@@ -76,12 +130,6 @@ export class Api {
         // Refusals and empty replies are billed too, so this comes first.
         await this.usage.record(this.model, response.usage);
         if (response.stop_reason === 'refusal') throw new Error('The model declined the request');
-        const text = response.content
-            .filter((block) => block.type === 'text')
-            .map((block) => block.text)
-            .join('')
-            .trim();
-        if (!text) throw new Error('The model returned an empty response');
-        return { text, model: response.model };
+        return response;
     }
 }
